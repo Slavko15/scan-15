@@ -120,6 +120,168 @@
   // =========================
   // Vision (detect small, warp big)
   // =========================
+  function computeMedian(mat) {
+    const hist = new Uint32Array(256);
+    const data = mat.data;
+    if (!data || !data.length) return 128;
+    for (let i = 0; i < data.length; i++) hist[data[i]]++;
+    const total = data.length;
+    const half = total >> 1;
+    let accum = 0;
+    for (let i = 0; i < 256; i++) {
+      accum += hist[i];
+      if (accum >= half) return i;
+    }
+    return 128;
+  }
+
+  function matToPoints(mat) {
+    const pts = [];
+    for (let r = 0; r < mat.rows; r++) {
+      const p = mat.intPtr(r, 0);
+      pts.push({ x: p[0], y: p[1] });
+    }
+    return pts;
+  }
+
+  function quadSane(pts) {
+    if (!pts || pts.length !== 4) return false;
+    if (!pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return false;
+    if (segmentsIntersect(pts[0], pts[1], pts[2], pts[3])) return false;
+    if (segmentsIntersect(pts[1], pts[2], pts[3], pts[0])) return false;
+    const lengths = edgeLengths(pts);
+    const minEdge = Math.min(...lengths);
+    const maxEdge = Math.max(...lengths);
+    if (minEdge < 2) return false;
+    if (maxEdge / Math.max(minEdge, 1) > 8) return false;
+    return true;
+  }
+
+  function segmentsIntersect(a, b, c, d) {
+    const o1 = orientation(a, b, c);
+    const o2 = orientation(a, b, d);
+    const o3 = orientation(c, d, a);
+    const o4 = orientation(c, d, b);
+
+    if (o1 !== o2 && o3 !== o4) return true;
+    if (o1 === 0 && onSegment(a, c, b)) return true;
+    if (o2 === 0 && onSegment(a, d, b)) return true;
+    if (o3 === 0 && onSegment(c, a, d)) return true;
+    if (o4 === 0 && onSegment(c, b, d)) return true;
+    return false;
+  }
+
+  function orientation(a, b, c) {
+    const val = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (Math.abs(val) < 1e-6) return 0;
+    return val > 0 ? 1 : -1;
+  }
+
+  function onSegment(a, b, c) {
+    return (
+      Math.min(a.x, c.x) <= b.x && b.x <= Math.max(a.x, c.x) &&
+      Math.min(a.y, c.y) <= b.y && b.y <= Math.max(a.y, c.y)
+    );
+  }
+
+  function edgeLengths(pts) {
+    const lengths = [];
+    for (let i = 0; i < pts.length; i++) {
+      const j = (i + 1) % pts.length;
+      lengths.push(Math.hypot(pts[j].x - pts[i].x, pts[j].y - pts[i].y));
+    }
+    return lengths;
+  }
+
+  function scoreQuad(pts, area, dw, dh) {
+    const areaNorm = area / (dw * dh);
+    if (areaNorm < 0.015) return -Infinity;
+
+    const minX = Math.min(...pts.map(p => p.x));
+    const maxX = Math.max(...pts.map(p => p.x));
+    const minY = Math.min(...pts.map(p => p.y));
+    const maxY = Math.max(...pts.map(p => p.y));
+    const boundingArea = Math.max((maxX - minX) * (maxY - minY), 1);
+    const fillRatio = area / boundingArea;
+    if (fillRatio < 0.55) return -Infinity;
+
+    const widthTop = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const widthBot = Math.hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y);
+    const heightL = Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y);
+    const heightR = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
+    const estW = Math.max(widthTop, widthBot);
+    const estH = Math.max(heightL, heightR);
+    const aspect = estH / Math.max(estW, 1);
+
+    if (RECEIPT_MODE) {
+      if (aspect < 1.1 || aspect > 6.5) return -Infinity;
+    } else {
+      if (aspect < 0.5 || aspect > 2.2) return -Infinity;
+    }
+
+    const diag1 = Math.hypot(pts[0].x - pts[2].x, pts[0].y - pts[2].y);
+    const diag2 = Math.hypot(pts[1].x - pts[3].x, pts[1].y - pts[3].y);
+    const diagScore = 1 - Math.min(Math.abs(diag1 - diag2) / Math.max(Math.max(diag1, diag2), 1), 1);
+    if (diagScore < 0.35) return -Infinity;
+
+    const angleScore = angleStrength(pts);
+
+    let score = areaNorm * 1.2 + fillRatio + angleScore * 0.8 + diagScore * 0.5;
+    if (RECEIPT_MODE) {
+      const targetAspect = 2.8;
+      const aspectScore = 1 - Math.min(Math.abs(aspect - targetAspect) / targetAspect, 1);
+      score += aspectScore;
+    } else {
+      const targetAspect = 1.0;
+      const aspectScore = 1 - Math.min(Math.abs(aspect - targetAspect) / (targetAspect + 0.5), 1);
+      score += aspectScore * 0.6;
+    }
+    return score;
+  }
+
+  function angleStrength(pts) {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[(i + pts.length - 1) % pts.length];
+      const curr = pts[i];
+      const next = pts[(i + 1) % pts.length];
+      const v1x = prev.x - curr.x;
+      const v1y = prev.y - curr.y;
+      const v2x = next.x - curr.x;
+      const v2y = next.y - curr.y;
+      const denom = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+      if (denom === 0) return 0;
+      const cos = Math.abs((v1x * v2x + v1y * v2y) / denom);
+      sum += 1 - Math.min(cos, 1);
+    }
+    return sum / pts.length;
+  }
+
+  function refineCorners(gray, pts) {
+    let corners = null;
+    try {
+      const arr = new Float32Array(pts.length * 2);
+      for (let i = 0; i < pts.length; i++) {
+        arr[i * 2] = pts[i].x;
+        arr[i * 2 + 1] = pts[i].y;
+      }
+      corners = cv.matFromArray(pts.length, 1, cv.CV_32FC2, arr);
+      const term = new cv.TermCriteria(cv.TermCriteria_EPS + cv.TermCriteria_MAX_ITER, 30, 0.05);
+      cv.cornerSubPix(gray, corners, new cv.Size(5, 5), new cv.Size(-1, -1), term);
+      const data = corners.data32F;
+      const refined = [];
+      for (let i = 0; i < pts.length; i++) {
+        refined.push({ x: data[i * 2], y: data[i * 2 + 1] });
+      }
+      return refined;
+    } catch (e) {
+      console.debug('corner refine failed', e);
+      return pts;
+    } finally {
+      if (corners) corners.delete();
+    }
+  }
+
   function processFrame() {
     if (!cv || !els.video.videoWidth) return;
 
@@ -142,8 +304,16 @@
       cv.resize(src, small, new cv.Size(dw, dh), 0, 0, cv.INTER_AREA);
       cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
       cv.GaussianBlur(gray, blur, new cv.Size(5,5), 0);
-      cv.Canny(blur, edges, 75, 200, 3, false);
+
+      const median = computeMedian(blur);
+      const lowerGuess = Math.round(median * 0.66);
+      const upperGuess = Math.round(median * 1.33);
+      let lower = Math.max(20, Math.min(lowerGuess, upperGuess - 5));
+      let upper = Math.min(240, Math.max(upperGuess, lower + 20));
+      if (upper <= lower) { upper = Math.min(240, lower + 30); }
+      cv.Canny(blur, edges, lower, upper, 3, false);
       cv.dilate(edges, edges, kernel);
+      cv.erode(edges, edges, kernel);
 
       // Edges preview
       const edgesRGBA = new cv.Mat();
@@ -157,7 +327,7 @@
       // Find biggest 4-pt contour
       const contours = new cv.MatVector(), hierarchy = new cv.Mat();
       cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-      let best = null, bestArea = 0;
+      let best = null, bestScore = -Infinity;
       for (let i=0;i<contours.size();i++) {
         const cnt = contours.get(i);
         const peri = cv.arcLength(cnt, true);
@@ -165,19 +335,27 @@
         cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
         if (approx.rows === 4) {
           const area = cv.contourArea(approx);
-          if (area > bestArea) { if (best) best.delete(); best = approx; bestArea = area; }
-          else { approx.delete(); }
-        } else { approx.delete(); }
+          if (area > 10) {
+            const ordered = orderQuad(matToPoints(approx));
+            if (quadSane(ordered)) {
+              const score = scoreQuad(ordered, area, dw, dh);
+              if (score > bestScore) {
+                bestScore = score;
+                best = ordered.map(p => ({...p}));
+              }
+            }
+          }
+        }
+        approx.delete();
         cnt.delete();
       }
       hierarchy.delete(); contours.delete();
 
       vCtx.lineWidth = 3; vCtx.strokeStyle = 'rgba(255,221,0,0.95)';
       if (best) {
+        const refined = refineCorners(gray, best);
         const scaleX = W/dw, scaleY = H/dh;
-        const pts = [];
-        for (let r=0;r<4;r++){ const x = best.intPtr(r,0)[0]*scaleX; const y = best.intPtr(r,0)[1]*scaleY; pts.push({x,y}); }
-        best.delete();
+        const pts = refined.map(p => ({ x: p.x * scaleX, y: p.y * scaleY }));
 
         // order TL,TR,BR,BL
         const ordered = orderQuad(pts);
