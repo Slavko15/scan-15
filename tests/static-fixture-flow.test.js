@@ -199,12 +199,28 @@ if (playwrightError) {
 
     t.after(() => new Promise((resolve, reject) => {
       server.close((err) => {
-        if (err) reject(err);
+        if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
         else resolve();
       });
     }));
 
-    const browser = await chromium.launch({ headless: true });
+    let browser;
+    try {
+      browser = await chromium.launch({ headless: true });
+    } catch (error) {
+      if (error && typeof error.message === 'string' && error.message.includes('Executable')) {
+        t.diagnostic('Chromium executable for Playwright is missing. Run `npx playwright install` to download browsers.');
+        await new Promise((resolve, reject) => {
+          server.close((err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+        t.skip('Playwright Chromium browser is not installed');
+        return;
+      }
+      throw error;
+    }
     t.after(() => browser.close());
 
     const fixtures = await listSampleReceipts();
