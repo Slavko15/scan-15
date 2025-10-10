@@ -20,36 +20,28 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
-      - name: Restore Playwright browser cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/Library/Caches/ms-playwright
-            C:\\Users\\runneradmin\\AppData\\Local\\ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-playwright-
-
-      - name: Install Playwright browsers (Linux)
-        if: runner.os == 'Linux'
-        run: npm run playwright:browsers:ci
-
-      - name: Install Playwright browsers (non-Linux)
-        if: runner.os != 'Linux'
-        run: npm run playwright:browsers
+      - name: Install Playwright browsers and dependencies
+        run: npx playwright install --with-deps
 
       - name: Run Playwright tests
-        run: npm run test:scanner:ci
+        run: npx playwright test
         env:
           CI: true
+
+      - name: Print failing test summary
+        if: failure()
+        run: node ./scripts/print-playwright-summary.mjs
 
       - name: Upload Playwright artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: scanner-artifacts
-          path: tests/artifacts
-          if-no-files-found: error
+          name: playwright-artifacts
+          path: |
+            playwright-report/
+            test-results/
+            playwright/.cache/**/*.zip
+            test-results/**/*.zip
+          if-no-files-found: warn
