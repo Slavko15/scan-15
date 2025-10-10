@@ -55,6 +55,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   const OPENCV_BASES = [
     { base: '/opencv-simd/', script: 'opencv-simd-mt.js', label: 'simd+threads' },
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
+    { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0/build/', script: 'opencv.js', label: 'cdn' },
     { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js', label: 'baseline' },
   ];
 
@@ -278,7 +279,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
           script.onerror = () => reject(new Error(`Failed to load ${variant.script}`));
           document.head.appendChild(script);
         });
-        state.hasSIMD = variant.label !== 'baseline';
+        state.hasSIMD = Boolean(variant?.label?.includes('simd'));
         logEvent('opencv-ready', { variant: variant.label });
         if (typeof onReady === 'function') onReady();
         return;

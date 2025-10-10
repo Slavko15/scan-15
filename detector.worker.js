@@ -10,6 +10,7 @@ import {
 const OPENCV_BASES = [
   { base: '/opencv-simd/', script: 'opencv-simd-mt.js' },
   { base: '/opencv-simd/', script: 'opencv-simd.js' },
+  { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0/build/', script: 'opencv.js' },
   { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
 
