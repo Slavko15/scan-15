@@ -377,54 +377,6 @@ import {
     scheduleDetectionFrame();
   }
 
-  function drawDetectionOverlay(quad) {
-    overlayCtx.clearRect(0, 0, els.overlay.width, els.overlay.height);
-    viewCtx.clearRect(0, 0, els.view.width, els.view.height);
-    if (!quad || quad.length !== 4) return;
-    const ctx = overlayCtx;
-    ctx.save();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = state.manualEnabled ? 'rgba(56, 189, 248, 0.9)' : 'rgba(255,221,0,0.95)';
-    ctx.beginPath();
-    ctx.moveTo(quad[0].x, quad[0].y);
-    for (let i = 1; i < quad.length; i += 1) {
-      ctx.lineTo(quad[i].x, quad[i].y);
-    }
-    ctx.closePath();
-    ctx.stroke();
-    if (state.manualEnabled) {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.font = '16px "Inter", sans-serif';
-      ctx.fillText('Manual crop', 12, 24);
-      drawHandles(quad);
-    } else {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-      ctx.font = '16px "Inter", sans-serif';
-      ctx.fillText(`Auto • ${(state.detectionConfidence * 100).toFixed(0)}%`, 12, 24);
-    }
-    ctx.restore();
-  }
-
-  function drawHandles(quad) {
-    const ctx = overlayCtx;
-    ctx.save();
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
-    quad.forEach((pt, idx) => {
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, HANDLE_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 14px "Inter", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(idx + 1), pt.x, pt.y);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
-    });
-    ctx.restore();
-  }
 
   function enableManualAdjust() {
     if (!state.manualEnabled) {
