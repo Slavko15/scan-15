@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SCORING_CONSTANTS,
+  quadCentroid,
+  quadIoU,
   quadSane,
   scoreQuad,
   segmentsIntersect,
@@ -67,4 +69,25 @@ test('validateQuadMetrics enforces minimum thresholds', () => {
     aspect: 1.2,
   }, 'receipt', SCORING_CONSTANTS);
   assert.equal(bad, false);
+});
+
+test('quadIoU and temporal hint boost stable detections', () => {
+  const prev = [
+    { x: 10, y: 10 },
+    { x: 50, y: 12 },
+    { x: 52, y: 90 },
+    { x: 8, y: 88 },
+  ];
+  const next = prev.map((p) => ({ x: p.x + 1, y: p.y + 1 }));
+  const area = 40 * 80;
+  const baseScore = scoreQuad(next, area, 120, 160, { receiptMode: true, constants: SCORING_CONSTANTS });
+  const temporalScore = scoreQuad(next, area, 120, 160, {
+    receiptMode: true,
+    constants: SCORING_CONSTANTS,
+    temporalHint: { lastQuad: prev, maxMotion: 40 },
+  });
+  assert.ok(quadIoU(prev, next) > 0.8);
+  assert.ok(temporalScore > baseScore);
+  const centroid = quadCentroid(prev);
+  assert.equal(Math.round(centroid.x), 30);
 });
