@@ -191,12 +191,19 @@ function createY4M(buffer) {
     throw new Error('jpeg-js decode function is unavailable');
   }
   const decoded = decode(buffer, { useTArray: true });
-  const { width, height, data } = decoded;
-  if (!width || !height) {
+  const { width: sourceWidth, height: sourceHeight, data } = decoded;
+  if (!sourceWidth || !sourceHeight) {
     throw new Error('Decoded JPEG did not yield dimensions');
   }
-  if (width % 2 !== 0 || height % 2 !== 0) {
-    throw new Error(`Fixture dimensions must be even for 4:2:0 video (got ${width}x${height})`);
+  const width = sourceWidth % 2 === 0 ? sourceWidth : sourceWidth - 1;
+  const height = sourceHeight % 2 === 0 ? sourceHeight : sourceHeight - 1;
+  if (width <= 0 || height <= 0) {
+    throw new Error(`Unable to derive even dimensions from decoded JPEG (${sourceWidth}x${sourceHeight})`);
+  }
+  if (width !== sourceWidth || height !== sourceHeight) {
+    console.warn(
+      `Cropping fixture from ${sourceWidth}x${sourceHeight} to ${width}x${height} for Y4M compatibility`,
+    );
   }
   const frameSize = width * height;
   const chromaWidth = width / 2;
@@ -207,7 +214,7 @@ function createY4M(buffer) {
 
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const srcIndex = (y * width + x) * 4;
+      const srcIndex = (y * sourceWidth + x) * 4;
       const r = data[srcIndex];
       const g = data[srcIndex + 1];
       const b = data[srcIndex + 2];
@@ -227,7 +234,7 @@ function createY4M(buffer) {
           const yy = y + dy;
           const xx = x + dx;
           if (yy >= height || xx >= width) continue;
-          const srcIndex = (yy * width + xx) * 4;
+          const srcIndex = (yy * sourceWidth + xx) * 4;
           rSum += data[srcIndex];
           gSum += data[srcIndex + 1];
           bSum += data[srcIndex + 2];
@@ -335,7 +342,17 @@ async function runScenario({ t, fixtureName, variant, serverPort, fixtureBuffer,
   const artifactBase = path.join(artifactsDir, path.parse(fixtureName).name, variant);
   await fs.mkdir(artifactBase, { recursive: true });
 
-  const browser = await chromium.launch({ headless: true, args: launchArgs });
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: launchArgs });
+  } catch (error) {
+    if (error && typeof error.message === 'string' && error.message.includes('Executable')) {
+      t.diagnostic('Chromium executable for Playwright is missing. Run `npx playwright install` to download browsers.');
+      t.skip('Playwright Chromium browser is not installed');
+      return;
+    }
+    throw error;
+  }
   t.after(() => browser.close());
 
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
