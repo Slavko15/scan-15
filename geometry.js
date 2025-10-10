@@ -11,6 +11,8 @@ const SCORING_CONSTANTS = {
   FILL_WEIGHT: 1.0,
   ANGLE_WEIGHT: 0.8,
   DIAG_WEIGHT: 0.5,
+  TEMPORAL_IOU_WEIGHT: 0.6,
+  TEMPORAL_MOTION_WEIGHT: 0.4,
 };
 
 function ensurePositive(value, name) {
@@ -77,6 +79,47 @@ function quadSane(pts) {
   return true;
 }
 
+function quadBoundingBox(pts) {
+  const minX = Math.min(...pts.map((p) => p.x));
+  const minY = Math.min(...pts.map((p) => p.y));
+  const maxX = Math.max(...pts.map((p) => p.x));
+  const maxY = Math.max(...pts.map((p) => p.y));
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(maxX - minX, 0),
+    height: Math.max(maxY - minY, 0),
+  };
+}
+
+function quadIoU(a, b) {
+  if (!a || !b) return 0;
+  const boxA = quadBoundingBox(a);
+  const boxB = quadBoundingBox(b);
+  const interMinX = Math.max(boxA.minX, boxB.minX);
+  const interMinY = Math.max(boxA.minY, boxB.minY);
+  const interMaxX = Math.min(boxA.maxX, boxB.maxX);
+  const interMaxY = Math.min(boxA.maxY, boxB.maxY);
+  const interW = Math.max(interMaxX - interMinX, 0);
+  const interH = Math.max(interMaxY - interMinY, 0);
+  const intersection = interW * interH;
+  if (intersection <= 0) return 0;
+  const union = boxA.width * boxA.height + boxB.width * boxB.height - intersection;
+  if (union <= 0) return 0;
+  return intersection / union;
+}
+
+function quadCentroid(pts) {
+  const sum = pts.reduce((acc, p) => {
+    acc.x += p.x;
+    acc.y += p.y;
+    return acc;
+  }, { x: 0, y: 0 });
+  return { x: sum.x / pts.length, y: sum.y / pts.length };
+}
+
 function orderQuad(pts) {
   const sum = pts.map((p) => p.x + p.y);
   const diff = pts.map((p) => p.x - p.y);
@@ -116,7 +159,11 @@ function validateQuadMetrics({ areaNorm, fillRatio, diagScore, aspect }, mode, c
   return true;
 }
 
-function scoreQuad(pts, area, dw, dh, { receiptMode = false, constants = SCORING_CONSTANTS } = {}) {
+function scoreQuad(pts, area, dw, dh, {
+  receiptMode = false,
+  constants = SCORING_CONSTANTS,
+  temporalHint,
+} = {}) {
   ensurePositive(dw, 'dw');
   ensurePositive(dh, 'dh');
   ensurePositive(area, 'area');
@@ -125,11 +172,8 @@ function scoreQuad(pts, area, dw, dh, { receiptMode = false, constants = SCORING
   }
 
   const areaNorm = area / (dw * dh);
-  const minX = Math.min(...pts.map((p) => p.x));
-  const maxX = Math.max(...pts.map((p) => p.x));
-  const minY = Math.min(...pts.map((p) => p.y));
-  const maxY = Math.max(...pts.map((p) => p.y));
-  const boundingArea = Math.max((maxX - minX) * (maxY - minY), 1);
+  const bounds = quadBoundingBox(pts);
+  const boundingArea = Math.max(bounds.width * bounds.height, 1);
   const fillRatio = area / boundingArea;
 
   const widthTop = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -149,7 +193,10 @@ function scoreQuad(pts, area, dw, dh, { receiptMode = false, constants = SCORING
     return -Infinity;
   }
 
-  let score = areaNorm * constants.AREA_WEIGHT + fillRatio * constants.FILL_WEIGHT + angleScore * constants.ANGLE_WEIGHT + diagScore * constants.DIAG_WEIGHT;
+  let score = areaNorm * constants.AREA_WEIGHT
+    + fillRatio * constants.FILL_WEIGHT
+    + angleScore * constants.ANGLE_WEIGHT
+    + diagScore * constants.DIAG_WEIGHT;
 
   if (receiptMode) {
     const targetAspect = constants.RECEIPT_TARGET_ASPECT;
@@ -161,6 +208,19 @@ function scoreQuad(pts, area, dw, dh, { receiptMode = false, constants = SCORING
     score += aspectScore * 0.6;
   }
 
+  if (temporalHint?.lastQuad && quadSane(temporalHint.lastQuad)) {
+    const iou = quadIoU(pts, temporalHint.lastQuad);
+    score += iou * constants.TEMPORAL_IOU_WEIGHT;
+    if (temporalHint.maxMotion) {
+      const centroidCurrent = quadCentroid(pts);
+      const centroidPrev = quadCentroid(temporalHint.lastQuad);
+      const dist = Math.hypot(centroidCurrent.x - centroidPrev.x, centroidCurrent.y - centroidPrev.y);
+      const norm = Math.max(temporalHint.maxMotion, 1);
+      const motionScore = Math.max(0, 1 - dist / norm);
+      score += motionScore * constants.TEMPORAL_MOTION_WEIGHT;
+    }
+  }
+
   return score;
 }
 
@@ -168,6 +228,9 @@ export {
   SCORING_CONSTANTS,
   angleStrength,
   edgeLengths,
+  quadBoundingBox,
+  quadCentroid,
+  quadIoU,
   matToPoints,
   onSegment,
   orderQuad,
