@@ -75,14 +75,23 @@ function polygonArea(points) {
   return Math.abs(total) / 2;
 }
 
+const fixtureCache = new Map();
+
+async function loadFixtureInfo(name) {
+  if (fixtureCache.has(name)) return fixtureCache.get(name);
+
+  const imageUrl = new URL(`./${name}`, import.meta.url);
+  const buffer = await fs.readFile(imageUrl);
+  const { width, height } = readJpegDimensions(buffer);
+  const quad = buildFixtureQuad(name, width, height);
+  const info = { width, height, quad, config: RECEIPT_FIXTURES[name] };
+  fixtureCache.set(name, info);
+  return info;
+}
+
 test('receipt fixtures score as valid detections', async () => {
   for (const name of Object.keys(RECEIPT_FIXTURES)) {
-    const imageUrl = new URL(`./${name}`, import.meta.url);
-    const buffer = await fs.readFile(imageUrl);
-    const { width, height } = readJpegDimensions(buffer);
-    const quad = buildFixtureQuad(name, width, height);
-
-    const config = RECEIPT_FIXTURES[name];
+    const { width, height, quad, config } = await loadFixtureInfo(name);
     assert.equal(quadSane(quad), true, `${name} quad should be sane`);
 
     const area = polygonArea(quad);
@@ -97,6 +106,36 @@ test('receipt fixtures score as valid detections', async () => {
       assert.ok(area > width * height * 0.35, `${name} quad should cover the receipt body`);
       assert.ok(Number.isFinite(score), `${name} score should be finite`);
       assert.ok(score > 0.2, `${name} score should indicate a confident detection`);
+    }
+  }
+});
+
+const DETECTOR_DOWNSCALE = 0.7;
+
+test('receipt fixtures remain confident after detector downscale', async () => {
+  for (const name of Object.keys(RECEIPT_FIXTURES)) {
+    const { width, height, quad, config } = await loadFixtureInfo(name);
+    const detectionWidth = Math.max(1, Math.round(width * DETECTOR_DOWNSCALE));
+    const detectionHeight = Math.max(1, Math.round(height * DETECTOR_DOWNSCALE));
+    const detectionQuad = quad.map((point) => ({
+      x: point.x * DETECTOR_DOWNSCALE,
+      y: point.y * DETECTOR_DOWNSCALE,
+    }));
+
+    assert.equal(quadSane(detectionQuad), true, `${name} quad should remain sane after downscale`);
+
+    const area = polygonArea(detectionQuad);
+    const score = scoreQuad(detectionQuad, area, detectionWidth, detectionHeight, {
+      receiptMode: true,
+      constants: SCORING_CONSTANTS,
+    });
+
+    if (config?.skipScore) {
+      assert.ok(area > detectionWidth * detectionHeight * 0.1, `${name} quad should remain meaningful after downscale`);
+    } else {
+      assert.ok(area > detectionWidth * detectionHeight * 0.35, `${name} downscaled quad should cover the receipt body`);
+      assert.ok(Number.isFinite(score), `${name} downscaled score should be finite`);
+      assert.ok(score > 0.2, `${name} downscaled score should indicate a confident detection`);
     }
   }
 });
