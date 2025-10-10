@@ -48,54 +48,30 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          requires_token=$(node <<'NODE'
-const fs = require('fs');
-let requiresToken = false;
-if (fs.existsSync('.npmrc')) {
-  const content = fs.readFileSync('.npmrc', 'utf8');
-  if (/_authToken|NPM_TOKEN/.test(content)) {
-    requiresToken = true;
-  }
-}
-if (fs.existsSync('package.json')) {
-  try {
-    const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-    const registries = [];
-    if (pkg && pkg.publishConfig && typeof pkg.publishConfig.registry === 'string') {
-      registries.push(pkg.publishConfig.registry);
-    }
-    if (pkg && typeof pkg.registry === 'string') {
-      registries.push(pkg.registry);
-    }
-    const checkDeps = (deps) => {
-      if (!deps) return false;
-      return Object.values(deps).some(value => typeof value === 'string' && /npm\.pkg\.github\.com/.test(value));
-    };
-    if (checkDeps(pkg.dependencies) || checkDeps(pkg.devDependencies) || checkDeps(pkg.optionalDependencies)) {
-      registries.push('npm.pkg.github.com');
-    }
-    if (registries.length > 0) {
-      requiresToken = true;
-    }
-  } catch (error) {
-    console.warn('Could not parse package.json to detect private registries:', error);
-  }
-}
-process.stdout.write(requiresToken ? 'true' : 'false');
-NODE
-)
-          requires_token="${requires_token%$'\n'}"
-          echo "requires-token=$requires_token" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          detection_output=$(node ./scripts/ci-detect-private-registries.mjs)
+          requires_token=$(printf '%s\n' "$detection_output" | sed -n 's/^requires_token=//p')
+          registries=$(printf '%s\n' "$detection_output" | sed -n 's/^registries=//p')
+          if [ -z "$registries" ]; then
+            registries="registry.npmjs.org"
+          fi
           if [ "$requires_token" = "true" ] && [ -z "$NPM_TOKEN" ]; then
             echo "::error::NPM_TOKEN secret is required to install private packages. Please set it in the repository or organization secrets." >&2
             exit 1
           fi
           if [ -n "$NPM_TOKEN" ]; then
             echo "::add-mask::$NPM_TOKEN"
-            {
-              echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"
-              echo "always-auth=true"
-            } >> ~/.npmrc
+            echo "NODE_AUTH_TOKEN=$NPM_TOKEN" >> "$GITHUB_ENV"
+            IFS=',' read -r -a registry_list <<< "$registries"
+            for registry in "${registry_list[@]}"; do
+              trimmed=$(printf '%s' "$registry" | sed 's#^https\?://##')
+              if [ -n "$trimmed" ]; then
+                echo "//${trimmed}/:_authToken=${NPM_TOKEN}" >> ~/.npmrc
+              fi
+            done
+            if ! grep -q '^always-auth=' ~/.npmrc 2>/dev/null; then
+              echo "always-auth=true" >> ~/.npmrc
+            fi
           fi
 
       - name: Install dependencies
