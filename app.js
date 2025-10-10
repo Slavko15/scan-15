@@ -155,7 +155,7 @@ import {
       if (type === 'detection') {
         state.detectionPending = false;
       }
-    }
+    });
     setButtons(Boolean(state.stream));
     if (state.autoShowManual && !state.manualEnabled) {
       els.adjustHint.hidden = false;
