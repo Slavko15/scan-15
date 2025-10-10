@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Manual Corner Adjustment - Example</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+    }
+
+    .manual-adjust-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      animation: fadeIn 0.2s ease;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .manual-adjust-overlay.hidden {
+      display: none;
+    }
+
+    .manual-adjust-container {
+      background: #1e293b;
+      border-radius: 16px;
+      padding: 1.5rem;
+      max-width: 95vw;
+      max-height: 95vh;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+    }
+
+    .manual-adjust-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .manual-adjust-header h2 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 600;
+    }
+
+    .manual-adjust-close {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 1.5rem;
+      cursor: pointer;
+      padding: 0.25rem 0.5rem;
+      border-radius: 4px;
+      transition: background 0.2s;
+    }
+
+    .manual-adjust-close:hover {
+      background: rgba(148, 163, 184, 0.1);
+    }
+
+    .manual-adjust-canvas-wrapper {
+      position: relative;
+      max-width: 800px;
+      max-height: 600px;
+      margin: 0 auto;
+      border: 2px solid #334155;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #000;
+    }
+
+    #manualAdjustCanvas {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    #manualAdjustSvg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .manual-adjust-handle {
+      fill: #fbbf24;
+      stroke: #000;
+      stroke-width: 2;
+      cursor: move;
+      pointer-events: all;
+      transition: all 0.2s;
+    }
+
+    .manual-adjust-handle:hover,
+    .manual-adjust-handle:active {
+      fill: #fcd34d;
+      r: 18;
+      filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.6));
+    }
+
+    .manual-adjust-line {
+      stroke: #fbbf24;
+      stroke-width: 3;
+      fill: none;
+      opacity: 0.85;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .manual-adjust-label {
+      fill: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      text-anchor: middle;
+      pointer-events: none;
+      paint-order: stroke;
+      stroke: #000;
+      stroke-width: 3;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .manual-adjust-instructions {
+      background: rgba(59, 130, 246, 0.1);
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      border-radius: 8px;
+      padding: 0.75rem;
+      font-size: 0.9rem;
+      color: #cbd5e1;
+    }
+
+    .manual-adjust-instructions strong {
+      color: #60a5fa;
+    }
+
+    .manual-adjust-controls {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .manual-adjust-btn {
+      appearance: none;
+      border: 1px solid #475569;
+      background: #334155;
+      color: #e2e8f0;
+      padding: 0.65rem 1.25rem;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .manual-adjust-btn:hover {
+      background: #475569;
+      border-color: #64748b;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    }
+
+    .manual-adjust-btn:active {
+      transform: translateY(0);
+    }
+
+    .manual-adjust-btn.primary {
+      background: #3b82f6;
+      border-color: #2563eb;
+      color: #fff;
+    }
+
+    .manual-adjust-btn.primary:hover {
+      background: #2563eb;
+      border-color: #1d4ed8;
+    }
+
+    .manual-adjust-btn.danger {
+      background: #ef4444;
+      border-color: #dc2626;
+      color: #fff;
+    }
+
+    .manual-adjust-btn.danger:hover {
+      background: #dc2626;
+      border-color: #b91c1c;
+    }
+
+    .manual-adjust-snap-toggle {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 1rem;
+      background: #334155;
+      border: 1px solid #475569;
+      border-radius: 8px;
+      font-size: 0.9rem;
+    }
+
+    .manual-adjust-snap-toggle input {
+      width: 18px;
+      height: 18px;
+    }
+  </style>
+</head>
+<body>
+  
+  <div id="manualAdjustOverlay" class="manual-adjust-overlay">
+    <div class="manual-adjust-container">
+      <div class="manual-adjust-header">
+        <h2>Adjust Document Corners</h2>
+        <button class="manual-adjust-close" onclick="closeManualAdjust()">&times;</button>
+      </div>
+
+      <div class="manual-adjust-instructions">
+        <strong>Instructions:</strong> Drag the yellow corner handles to match the document edges. 
+        Pinch precision on corners for best results.
+      </div>
+
+      <div class="manual-adjust-canvas-wrapper">
+        <canvas id="manualAdjustCanvas"></canvas>
+        <svg id="manualAdjustSvg" viewBox="0 0 800 600" preserveAspectRatio="none">
+          <!-- Lines and handles rendered dynamically by JS -->
+        </svg>
+      </div>
+
+      <div class="manual-adjust-controls">
+        <label class="manual-adjust-snap-toggle">
+          <input type="checkbox" id="snapToEdge" checked>
+          <span>Snap to edges</span>
+        </label>
+        <button class="manual-adjust-btn" onclick="resetToDefault()">Reset</button>
+        <button class="manual-adjust-btn danger" onclick="closeManualAdjust()">Cancel</button>
+        <button class="manual-adjust-btn primary" onclick="applyAndCrop()">Apply & Crop</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * Manual Quad Editor
+     * Priority: P1 - Critical UX improvement
+     */
+    
+    class ManualQuadEditor {
+      constructor(canvasEl, svgEl, imageData, initialQuad = null) {
+        this.canvas = canvasEl;
+        this.svg = svgEl;
+        this.ctx = canvasEl.getContext('2d');
+        
+        this.imageData = imageData;
+        this.quad = initialQuad || this.getDefaultQuad();
+        this.draggedCorner = null;
+        this.handleRadius = 14;
+        this.snapEnabled = document.getElementById('snapToEdge').checked;
+        this.edgeMap = null; // Will be populated if snap enabled
+        
+        this.init();
+      }
+      
+      init() {
+        // Draw image on canvas
+        this.canvas.width = this.imageData.width;
+        this.canvas.height = this.imageData.height;
+        this.ctx.putImageData(this.imageData, 0, 0);
+        
+        // Update SVG viewBox to match canvas
+        this.svg.setAttribute('viewBox', `0 0 ${this.canvas.width} ${this.canvas.height}`);
+        
+        // Pre-compute edge map for snapping (if enabled)
+        if (this.snapEnabled) {
+          this.computeEdgeMap();
+        }
+        
+        this.render();
+        this.attachEventListeners();
+      }
+      
+      getDefaultQuad() {
+        const w = this.imageData.width;
+        const h = this.imageData.height;
+        const margin = Math.min(w, h) * 0.05; // 5% margin
+        
+        return [
+          { x: margin, y: margin },                    // TL
+          { x: w - margin, y: margin },                // TR
+          { x: w - margin, y: h - margin },            // BR
+          { x: margin, y: h - margin }                 // BL
+        ];
+      }
+      
+      computeEdgeMap() {
+        // Use simple Canny edge detection
+        // In production, this would use OpenCV.js or pre-computed edges from worker
+        console.log('Computing edge map for snap-to-edge...');
+        
+        // For demo purposes, we'll skip actual edge computation
+        // In real implementation:
+        // 1. Convert imageData to grayscale
+        // 2. Apply Canny edge detection
+        // 3. Store result in this.edgeMap
+        
+        this.edgeMap = null; // Would be a 2D array of edge strengths
+      }
+      
+      render() {
+        // Clear SVG
+        this.svg.innerHTML = '';
+        
+        // Draw quad outline
+        const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+        polygon.setAttribute('class', 'manual-adjust-line');
+        polygon.setAttribute('points', this.quad.map(p => `${p.x},${p.y}`).join(' '));
+        this.svg.appendChild(polygon);
+        
+        // Draw corner handles with labels
+        const labels = ['TL', 'TR', 'BR', 'BL'];
+        this.quad.forEach((pt, i) => {
+          // Handle circle
+          const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          circle.setAttribute('class', 'manual-adjust-handle');
+          circle.setAttribute('cx', pt.x);
+          circle.setAttribute('cy', pt.y);
+          circle.setAttribute('r', this.handleRadius);
+          circle.setAttribute('data-corner', i);
+          this.svg.appendChild(circle);
+          
+          // Label text
+          const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+          text.setAttribute('class', 'manual-adjust-label');
+          text.setAttribute('x', pt.x);
+          text.setAttribute('y', pt.y + 5);
+          text.textContent = labels[i];
+          this.svg.appendChild(text);
+        });
+      }
+      
+      attachEventListeners() {
+        // Mouse events
+        this.svg.addEventListener('mousedown', this.handleStart.bind(this));
+        window.addEventListener('mousemove', this.handleMove.bind(this));
+        window.addEventListener('mouseup', this.handleEnd.bind(this));
+        
+        // Touch events (mobile)
+        this.svg.addEventListener('touchstart', this.handleStart.bind(this));
+        window.addEventListener('touchmove', this.handleMove.bind(this));
+        window.addEventListener('touchend', this.handleEnd.bind(this));
+        
+        // Snap toggle
+        document.getElementById('snapToEdge').addEventListener('change', (e) => {
+          this.snapEnabled = e.target.checked;
+          if (this.snapEnabled && !this.edgeMap) {
+            this.computeEdgeMap();
+          }
+        });
+      }
+      
+      handleStart(e) {
+        e.preventDefault();
+        
+        const pos = this.getEventPosition(e);
+        const handle = this.findHandleAtPosition(pos);
+        
+        if (handle !== null) {
+          this.draggedCorner = handle;
+          this.svg.style.cursor = 'grabbing';
+        }
+      }
+      
+      handleMove(e) {
+        if (this.draggedCorner === null) return;
+        
+        e.preventDefault();
+        
+        const pos = this.getEventPosition(e);
+        const constrained = this.constrainPoint(pos);
+        
+        // Apply snap-to-edge if enabled
+        const final = this.snapEnabled 
+          ? this.snapToEdge(constrained) 
+          : constrained;
+        
+        this.quad[this.draggedCorner] = final;
+        this.render();
+      }
+      
+      handleEnd(e) {
+        if (this.draggedCorner !== null) {
+          this.draggedCorner = null;
+          this.svg.style.cursor = 'default';
+        }
+      }
+      
+      getEventPosition(e) {
+        const rect = this.svg.getBoundingClientRect();
+        
+        let clientX, clientY;
+        if (e.type.startsWith('touch')) {
+          const touch = e.touches[0] || e.changedTouches[0];
+          clientX = touch.clientX;
+          clientY = touch.clientY;
+        } else {
+          clientX = e.clientX;
+          clientY = e.clientY;
+        }
+        
+        // Convert to canvas coordinates
+        return {
+          x: (clientX - rect.left) * (this.canvas.width / rect.width),
+          y: (clientY - rect.top) * (this.canvas.height / rect.height)
+        };
+      }
+      
+      findHandleAtPosition(pos) {
+        const threshold = this.handleRadius * 2;
+        
+        for (let i = 0; i < this.quad.length; i++) {
+          const dx = pos.x - this.quad[i].x;
+          const dy = pos.y - this.quad[i].y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          
+          if (dist < threshold) {
+            return i;
+          }
+        }
+        
+        return null;
+      }
+      
+      constrainPoint(pt) {
+        return {
+          x: Math.max(0, Math.min(this.canvas.width, pt.x)),
+          y: Math.max(0, Math.min(this.canvas.height, pt.y))
+        };
+      }
+      
+      snapToEdge(pt) {
+        if (!this.edgeMap) return pt;
+        
+        const snapRadius = 20; // pixels
+        
+        // Find nearest strong edge within snap radius
+        // For demo, we'll return the original point
+        // In production, search edgeMap for nearest edge pixel
+        
+        return pt;
+      }
+      
+      getQuad() {
+        return this.quad;
+      }
+      
+      reset() {
+        this.quad = this.getDefaultQuad();
+        this.render();
+      }
+    }
+    
+    // Global instance
+    let editor = null;
+    
+    // Demo: Initialize with sample image
+    function initDemo() {
+      // Create a sample canvas with gradient (simulating a captured frame)
+      const demoCanvas = document.createElement('canvas');
+      demoCanvas.width = 800;
+      demoCanvas.height = 600;
+      const demoCtx = demoCanvas.getContext('2d');
+      
+      // Draw sample image
+      const gradient = demoCtx.createLinearGradient(0, 0, 800, 600);
+      gradient.addColorStop(0, '#1e3a8a');
+      gradient.addColorStop(1, '#312e81');
+      demoCtx.fillStyle = gradient;
+      demoCtx.fillRect(0, 0, 800, 600);
+      
+      // Draw sample document
+      demoCtx.fillStyle = '#f3f4f6';
+      demoCtx.fillRect(150, 100, 500, 400);
+      
+      demoCtx.fillStyle = '#1f2937';
+      demoCtx.font = 'bold 24px sans-serif';
+      demoCtx.fillText('Sample Receipt', 200, 150);
+      
+      demoCtx.font = '16px sans-serif';
+      demoCtx.fillText('Item 1 ................ $10.99', 200, 200);
+      demoCtx.fillText('Item 2 ................ $15.49', 200, 230);
+      demoCtx.fillText('Item 3 ................. $8.99', 200, 260);
+      demoCtx.fillText('----------------------------', 200, 290);
+      demoCtx.fillText('Total ................. $35.47', 200, 320);
+      
+      const imageData = demoCtx.getImageData(0, 0, 800, 600);
+      
+      // Initialize editor
+      const canvas = document.getElementById('manualAdjustCanvas');
+      const svg = document.getElementById('manualAdjustSvg');
+      
+      editor = new ManualQuadEditor(canvas, svg, imageData);
+    }
+    
+    // UI callbacks
+    function closeManualAdjust() {
+      document.getElementById('manualAdjustOverlay').classList.add('hidden');
+    }
+    
+    function resetToDefault() {
+      if (editor) {
+        editor.reset();
+      }
+    }
+    
+    function applyAndCrop() {
+      if (editor) {
+        const quad = editor.getQuad();
+        console.log('Applying quad:', quad);
+        
+        // In real app, this would trigger the warp & crop pipeline
+        alert('Quad applied! Coordinates: ' + JSON.stringify(quad, null, 2));
+        
+        closeManualAdjust();
+      }
+    }
+    
+    // Initialize on load
+    window.addEventListener('load', initDemo);
+  </script>
+
+</body>
+</html>
