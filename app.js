@@ -78,6 +78,9 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     hasSIMD: false,
     autoShowManual: false,
     fixture: null,
+    captureCanvas: null,
+    captureCtx: null,
+    useImageDataForDetection: false,
   };
 
   function logEvent(event, detail) {
@@ -154,7 +157,14 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       } else if (type === 'log') {
         logEvent(`detector:${data.event}`, data.detail);
       } else if (type === 'error') {
-        console.error('Detector error', data.error);
+        console.error('Detector error', data?.error);
+        if (data?.recoverable && data?.reason === 'bitmap-processing-unsupported') {
+          state.useImageDataForDetection = true;
+          logEvent('detector-fallback', { reason: data.reason });
+          state.detectionPending = false;
+          scheduleDetectionFrame();
+          return;
+        }
         state.detectionPending = false;
       }
       if (type === 'detection') {
@@ -273,6 +283,31 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     els.overlay.height = height;
   }
 
+  function ensureCaptureCanvas(width, height) {
+    if (!width || !height) return;
+    if (!state.captureCanvas) {
+      state.captureCanvas = document.createElement('canvas');
+      state.captureCtx = state.captureCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!state.captureCtx) return;
+    if (state.captureCanvas.width !== width || state.captureCanvas.height !== height) {
+      state.captureCanvas.width = width;
+      state.captureCanvas.height = height;
+    }
+  }
+
+  function captureFrameImageData() {
+    if (!state.captureCtx || !state.captureCanvas) return null;
+    if (!state.captureCanvas.width || !state.captureCanvas.height) return null;
+    try {
+      state.captureCtx.drawImage(els.video, 0, 0, state.captureCanvas.width, state.captureCanvas.height);
+      return state.captureCtx.getImageData(0, 0, state.captureCanvas.width, state.captureCanvas.height);
+    } catch (err) {
+      console.error('Failed to read frame for detection', err);
+      return null;
+    }
+  }
+
   async function loadFixtureFromQuery() {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
@@ -342,6 +377,38 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   function captureFrameForDetection(mediaTime = 0) {
     if (!state.detectorWorker || state.detectionPending) return;
     state.detectionPending = true;
+
+    const postImageData = () => {
+      const frameData = captureFrameImageData();
+      if (!frameData) {
+        state.detectionPending = false;
+        return;
+      }
+      try {
+        state.detectorWorker.postMessage({
+          type: 'frame',
+          imageData: frameData,
+          width: frameData.width,
+          height: frameData.height,
+          config: {
+            downscale: DOWNSCALE,
+            receiptMode: RECEIPT_MODE,
+            hasSIMD: state.hasSIMD,
+            manualOverride: state.manualEnabled,
+          },
+          mediaTime,
+        }, [frameData.data.buffer]);
+      } catch (err) {
+        console.error('Failed to post ImageData for detection', err);
+        state.detectionPending = false;
+      }
+    };
+
+    if (state.useImageDataForDetection) {
+      postImageData();
+      return;
+    }
+
     createImageBitmap(els.video).then((bitmap) => {
       const width = bitmap.width;
       const height = bitmap.height;
@@ -360,16 +427,9 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       }, [bitmap]);
     }).catch((err) => {
       console.error('Failed to create ImageBitmap for detection', err);
-      state.detectionPending = false;
+      state.useImageDataForDetection = true;
+      postImageData();
     });
-    if (closest !== -1 && minDist <= HANDLE_RADIUS * 1.6) {
-      state.manualDragIndex = closest;
-      els.overlay.setPointerCapture(event.pointerId);
-      els.overlay.classList.add('scan-overlay--dragging');
-      event.preventDefault();
-      event.stopPropagation();
-      if ('vibrate' in navigator) navigator.vibrate(10);
-    }
   }
 
   function handleOverlayPointerMove(event) {
@@ -582,6 +642,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     els.binary.height = vh;
     els.result.width = vw;
     els.result.height = vh;
+    ensureCaptureCanvas(vw, vh);
 
     if ('transferControlToOffscreen' in els.binary && !state.binaryOffscreen) {
       const offscreen = els.binary.transferControlToOffscreen();
