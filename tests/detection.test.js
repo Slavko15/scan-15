@@ -2,44 +2,96 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { scoreQuad, quadSane, SCORING_CONSTANTS } from '../geometry.js';
+import { RECEIPT_FIXTURES, buildFixtureQuad } from '../receipt-fixtures.js';
 
-function readPngDimensions(buffer) {
-  if (buffer.length < 24) {
-    throw new Error('PNG buffer too small');
+function readJpegDimensions(buffer) {
+  if (buffer.length < 4) {
+    throw new Error('JPEG buffer too small');
   }
-  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const actualSignature = buffer.subarray(0, 8);
-  if (!actualSignature.equals(signature)) {
-    throw new Error('Invalid PNG signature');
+
+  const soiMarker = buffer.readUInt16BE(0);
+  if (soiMarker !== 0xffd8) {
+    throw new Error('Invalid JPEG SOI marker');
   }
-  const chunkType = buffer.subarray(12, 16).toString('ascii');
-  if (chunkType !== 'IHDR') {
-    throw new Error('PNG missing IHDR chunk');
+
+  let offset = 2;
+  while (offset < buffer.length) {
+    if (buffer[offset] !== 0xff) {
+      throw new Error('Invalid JPEG marker prefix');
+    }
+
+    let markerIndex = offset + 1;
+    while (markerIndex < buffer.length && buffer[markerIndex] === 0xff) {
+      markerIndex += 1;
+    }
+    if (markerIndex >= buffer.length) {
+      break;
+    }
+
+    const marker = buffer[markerIndex];
+    offset = markerIndex + 1;
+
+    if (marker === 0x00) {
+      continue;
+    }
+
+    // Stand-alone markers do not include a length field.
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
+      continue;
+    }
+
+    if (offset + 1 >= buffer.length) {
+      throw new Error('Truncated JPEG segment length');
+    }
+
+    const segmentLength = buffer.readUInt16BE(offset);
+    if (offset + segmentLength > buffer.length) {
+      throw new Error('Truncated JPEG segment');
+    }
+
+    const isStartOfFrame =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+
+    if (isStartOfFrame) {
+      const height = buffer.readUInt16BE(offset + 3);
+      const width = buffer.readUInt16BE(offset + 5);
+      return { width, height };
+    }
+
+    offset += segmentLength;
   }
-  const width = buffer.readUInt32BE(16);
-  const height = buffer.readUInt32BE(20);
-  return { width, height };
+
+  throw new Error('No JPEG SOF marker found');
 }
 
-test('static test image produces a valid fallback detection', async () => {
-  const imageUrl = new URL('./IMG_7255.png', import.meta.url);
-  const buffer = await fs.readFile(imageUrl);
-  const { width, height } = readPngDimensions(buffer);
-  const quad = [
-    { x: 0, y: 0 },
-    { x: width - 1, y: 0 },
-    { x: width - 1, y: height - 1 },
-    { x: 0, y: height - 1 },
-  ];
+function polygonArea(points) {
+  const total = points.reduce((sum, point, index) => {
+    const next = points[(index + 1) % points.length];
+    return sum + point.x * next.y - next.x * point.y;
+  }, 0);
+  return Math.abs(total) / 2;
+}
 
-  assert.equal(quadSane(quad), true);
+test('receipt fixtures score as valid detections', async () => {
+  for (const name of Object.keys(RECEIPT_FIXTURES)) {
+    const imageUrl = new URL(`./${name}`, import.meta.url);
+    const buffer = await fs.readFile(imageUrl);
+    const { width, height } = readJpegDimensions(buffer);
+    const quad = buildFixtureQuad(name, width, height);
 
-  const area = (width - 1) * (height - 1);
-  const score = scoreQuad(quad, area, width, height, {
-    receiptMode: true,
-    constants: SCORING_CONSTANTS,
-  });
+    assert.equal(quadSane(quad), true, `${name} quad should be sane`);
 
-  assert.ok(Number.isFinite(score));
-  assert.ok(score > 0);
+    const area = polygonArea(quad);
+    const score = scoreQuad(quad, area, width, height, {
+      receiptMode: true,
+      constants: SCORING_CONSTANTS,
+    });
+
+    assert.ok(area > width * height * 0.35, `${name} quad should cover the receipt body`);
+    assert.ok(Number.isFinite(score), `${name} score should be finite`);
+    assert.ok(score > 0.2, `${name} score should indicate a confident detection`);
+  }
 });
