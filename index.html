@@ -1,37 +1,24 @@
-<!doctype html>
-<html lang="en">
-<meta charset="utf-8" />
+<!-- Minimal HTML host -->
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Receipt Scanner (OpenCV.js – iOS Safari tuned)</title>
-
 <div id="scanner-root"></div>
 
 <script>
 (() => {
   // =========================
-  // Config (tuned for receipts on iPhone Safari)
+  // Config
   // =========================
-  const OPENCV_CDN = "https://docs.opencv.org/4.x/"; // opencv.js + opencv.wasm
-  const VIDEO_W = 1920;               // request high-res camera
+  const OPENCV_CDN = "https://docs.opencv.org/4.x/"; // serves opencv.js + opencv.wasm
+  const VIDEO_W = 1920;               // request high-res preview
   const VIDEO_H = 1080;
-  const PROCESS_EVERY_MS = 160;       // detection throttle
-  const DOWNSCALE = 0.75;             // detect on 75% of preview (speed)
-  const USE_A4_OUTPUT = false;        // we’ll use receipt mode below instead of A4
-  const A4 = { w: 2480, h: 3508 };    // (kept for reference if you toggle)
-  const AUTO_SCALE = 1.5;             // upscale factor if not A4/receipt
-  const MAX_LONG_SIDE = 3508;
-
-  // RECEIPT export profile (uniform output)
-  const RECEIPT_MODE = true;          // <— main switch for “receipt style”
-  const OUTPUT_WIDTH = 1240;          // px (≈ 4.1" @ 300 dpi)
-  const MAX_OUTPUT_HEIGHT = 6000;     // cap extra-tall receipts
-  const PAD = 40;                     // white border (px)
-
-  // Quad smoothing
-  const QUAD_SMOOTH = 0.35;           // 0..1 (higher = steadier, slower to react)
+  const PROCESS_EVERY_MS = 150;       // detection loop throttle
+  const DOWNSCALE = 0.75;             // detect on 75% size (speed vs accuracy)
+  const USE_A4_OUTPUT = true;         // true = warp to fixed A4 size; false = auto from quad
+  const A4 = { w: 2480, h: 3508 };    // ~300 DPI A4
+  const AUTO_SCALE = 1.5;             // upscale factor if not using A4
+  const MAX_LONG_SIDE = 3508;         // clamp long side for auto mode
 
   // =========================
-  // UI (embedded)
+  // UI (vanilla, embedded)
   // =========================
   const root = document.getElementById("scanner-root") || document.body;
   root.innerHTML = `
@@ -81,7 +68,7 @@
           <div class="scan-body"><canvas id="binary"></canvas></div>
         </div>
         <div class="scan-card">
-          <div class="scan-head">Result (receipt-ready)</div>
+          <div class="scan-head">Result (high-res crop)</div>
           <div class="scan-body"><canvas id="result"></canvas></div>
         </div>
       </div>
@@ -108,10 +95,10 @@
 
   // State
   let stream = null, track = null, torchOn = false, timer = null;
-  let bestQuad = null, lastWarpOK = false, qSmooth = null;
+  let bestQuad = null, lastWarpOK = false;
 
   // =========================
-  // Load OpenCV (JS+WASM)
+  // OpenCV loader
   // =========================
   function loadOpenCV() {
     return new Promise((resolve, reject) => {
@@ -164,7 +151,7 @@
     catch(e) { torchOn = !torchOn; console.warn('Torch not supported/failure:', e); }
   }
 
-  // Highest-res frame available
+  // Optional: true sensor still (Chrome/Android)
   async function captureFullSensorFrame() {
     if (track && 'ImageCapture' in window) {
       try {
@@ -176,8 +163,9 @@
         const ctx = c.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(bmp, 0, 0);
         return ctx.getImageData(0, 0, c.width, c.height);
-      } catch { /* fallback */ }
+      } catch { /* fallback to video frame */ }
     }
+    // Fallback to current video frame (full preview res)
     const W = els.video.videoWidth, H = els.video.videoHeight;
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     c.getContext('2d', { willReadFrequently:true }).drawImage(els.video, 0, 0, W, H);
@@ -185,7 +173,7 @@
   }
 
   // =========================
-  // Vision (detect small, warp big)
+  // Vision pipeline (detect small, warp big)
   // =========================
   function processFrame() {
     if (!cv || !els.video.videoWidth) return;
@@ -202,7 +190,6 @@
     const blur = new cv.Mat();
     const edges = new cv.Mat();
     const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3,3));
-
     try {
       const imgData = vCtx.getImageData(0, 0, W, H);
       src.data.set(imgData.data);
@@ -212,7 +199,7 @@
       cv.Canny(blur, edges, 75, 200, 3, false);
       cv.dilate(edges, edges, kernel);
 
-      // Edges preview
+      // Binary edges preview
       const edgesRGBA = new cv.Mat();
       cv.cvtColor(edges, edgesRGBA, cv.COLOR_GRAY2RGBA);
       const bImg = new ImageData(new Uint8ClampedArray(edgesRGBA.data), dw, dh);
@@ -245,39 +232,15 @@
         const pts = [];
         for (let r=0;r<4;r++){ const x = best.intPtr(r,0)[0]*scaleX; const y = best.intPtr(r,0)[1]*scaleY; pts.push({x,y}); }
         best.delete();
-
-        // order TL,TR,BR,BL
         const ordered = orderQuad(pts);
+        bestQuad = ordered;
 
-        // --- aspect guard for receipts ----
-        const wTop = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
-        const wBot = Math.hypot(ordered[2].x - ordered[3].x, ordered[2].y - ordered[3].y);
-        const hL   = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
-        const hR   = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
-        const estW = Math.max(wTop, wBot);
-        const estH = Math.max(hL, hR);
-        const ar = estH / Math.max(1, estW);
-        // Receipts are tall-ish; ignore too-wide or absurdly tall shapes
-        if (RECEIPT_MODE && (ar < 1.2 || ar > 6.0)) {
-          lastWarpOK = false;
-        } else {
-          // Smooth quad to reduce jitter
-          if (!qSmooth) qSmooth = ordered.map(p => ({...p}));
-          else {
-            for (let i=0;i<4;i++){
-              qSmooth[i].x = qSmooth[i].x*(1-QUAD_SMOOTH) + ordered[i].x*QUAD_SMOOTH;
-              qSmooth[i].y = qSmooth[i].y*(1-QUAD_SMOOTH) + ordered[i].y*QUAD_SMOOTH;
-            }
-          }
-          bestQuad = qSmooth;
-          lastWarpOK = true;
+        vCtx.beginPath();
+        vCtx.moveTo(ordered[0].x, ordered[0].y);
+        for (let i=1;i<4;i++) vCtx.lineTo(ordered[i].x, ordered[i].y);
+        vCtx.closePath(); vCtx.stroke();
 
-          // draw yellow border
-          vCtx.beginPath();
-          vCtx.moveTo(bestQuad[0].x, bestQuad[0].y);
-          for (let i=1;i<4;i++) vCtx.lineTo(bestQuad[i].x, bestQuad[i].y);
-          vCtx.closePath(); vCtx.stroke();
-        }
+        lastWarpOK = true; // we have a valid quad for capture
       } else {
         bestQuad = null; lastWarpOK = false;
       }
@@ -301,37 +264,26 @@
   async function captureAndCrop() {
     if (!bestQuad) { flashStatus("No document detected — hold steady."); return; }
 
-    // 1) Capture highest-res frame
+    // 1) Capture the highest-res frame we can get (sensor still if possible)
     const frame = await captureFullSensorFrame();
     const W = frame.width, H = frame.height;
 
-    // 2) Scale quad from preview to full-res
+    // 2) Scale detected quad (from preview view) to full-res frame
     const scaleX = W / els.view.width;
     const scaleY = H / els.view.height;
     const quadHi = bestQuad.map(p => ({ x: p.x * scaleX, y: p.y * scaleY }));
 
-    // 3) Decide output size
+    // 3) Decide output size (A4 fixed or auto from quad)
     let targetW, targetH;
-    if (RECEIPT_MODE) {
-      const widthTop = Math.hypot(quadHi[1].x - quadHi[0].x, quadHi[1].y - quadHi[0].y);
-      const widthBot = Math.hypot(quadHi[2].x - quadHi[3].x, quadHi[2].y - quadHi[3].y);
-      const heightL  = Math.hypot(quadHi[3].x - quadHi[0].x, quadHi[3].y - quadHi[0].y);
-      const heightR  = Math.hypot(quadHi[2].x - quadHi[1].x, quadHi[2].y - quadHi[1].y);
-      const estW = Math.max(widthTop, widthBot);
-      const estH = Math.max(heightL, heightR);
-      const aspect = Math.max(1.0, estH / Math.max(1, estW)); // tall factor
-
-      targetW = OUTPUT_WIDTH;
-      targetH = Math.min(Math.round(OUTPUT_WIDTH * aspect), MAX_OUTPUT_HEIGHT);
-    } else if (USE_A4_OUTPUT) {
+    if (USE_A4_OUTPUT) {
       targetW = A4.w; targetH = A4.h;
     } else {
       const widthTop = Math.hypot(quadHi[1].x - quadHi[0].x, quadHi[1].y - quadHi[0].y);
-      const widthBot = Math.hypot(quadHi[2].x - quadHi[3].x, quadHi[2].y - quadHi[3].y);
-      const heightL  = Math.hypot(quadHi[3].x - quadHi[0].x, quadHi[3].y - quadHi[0].y);
-      const heightR  = Math.hypot(quadHi[2].x - quadHi[1].x, quadHi[2].y - quadHi[1].y);
-      const baseW = Math.max(widthTop, widthBot);
-      const baseH = Math.max(heightL, heightR);
+      const widthBottom = Math.hypot(quadHi[2].x - quadHi[3].x, quadHi[2].y - quadHi[3].y);
+      const heightLeft = Math.hypot(quadHi[3].x - quadHi[0].x, quadHi[3].y - quadHi[0].y);
+      const heightRight = Math.hypot(quadHi[2].x - quadHi[1].x, quadHi[2].y - quadHi[1].y);
+      const baseW = Math.max(widthTop, widthBottom);
+      const baseH = Math.max(heightLeft, heightRight);
       let long = Math.max(baseW, baseH) * AUTO_SCALE;
       if (long > MAX_LONG_SIDE) long = MAX_LONG_SIDE;
       const aspect = baseW / baseH;
@@ -339,7 +291,7 @@
       else { targetH = Math.round(long); targetW = Math.round(long * aspect); }
     }
 
-    // 4) Warp from full-res to target
+    // 4) Warp from full-res frame
     const src = new cv.Mat(H, W, cv.CV_8UC4);
     src.data.set(frame.data);
 
@@ -356,42 +308,22 @@
     cv.cvtColor(src, srcRGB, cv.COLOR_RGBA2RGB);
     cv.warpPerspective(srcRGB, warped, M, new cv.Size(targetW, targetH), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
 
-    // 5) Enhance
-    let enhanced = enhanceY(warped); // Mat RGB
+    // 5) Enhance (Y channel equalization)
+    const enhanced = enhanceY(warped);
 
-    // 6) Ensure portrait orientation (receipts)
-    if (RECEIPT_MODE && enhanced.cols > enhanced.rows) {
-      const rotated = new cv.Mat();
-      cv.rotate(enhanced, rotated, cv.ROTATE_90_COUNTERCLOCKWISE);
-      enhanced.delete(); enhanced = rotated;
-    }
-
-    // 7) Resize to standardized receipt size
-    const sized = new cv.Mat();
-    cv.resize(enhanced, sized, new cv.Size(targetW, targetH), 0, 0, cv.INTER_CUBIC);
-
-    // 8) White padded canvas for uniform borders
-    const canvasW = targetW + PAD*2;
-    const canvasH = targetH + PAD*2;
-    els.result.width = canvasW; els.result.height = canvasH;
-
-    const white = new cv.Mat(canvasH, canvasW, cv.CV_8UC3, new cv.Scalar(255,255,255));
-    const roi = white.roi(new cv.Rect(PAD, PAD, targetW, targetH));
-    sized.copyTo(roi);
-
-    // 9) Blit to <canvas>
+    // 6) Paint to result canvas at target size
+    els.result.width = targetW; els.result.height = targetH;
     const outRGBA = new cv.Mat();
-    cv.cvtColor(white, outRGBA, cv.COLOR_RGB2RGBA);
-    const img = new ImageData(new Uint8ClampedArray(outRGBA.data), canvasW, canvasH);
+    cv.cvtColor(enhanced, outRGBA, cv.COLOR_RGB2RGBA);
+    const img = new ImageData(new Uint8ClampedArray(outRGBA.data), targetW, targetH);
     rCtx.putImageData(img, 0, 0);
 
-    // cleanup
-    outRGBA.delete(); white.delete(); sized.delete(); enhanced.delete();
-    warped.delete(); srcRGB.delete(); M.delete(); srcPts.delete(); dstPts.delete(); src.delete();
+    outRGBA.delete(); enhanced.delete(); warped.delete(); srcRGB.delete();
+    M.delete(); srcPts.delete(); dstPts.delete(); src.delete();
 
-    els.btnDownload.disabled = true; // minor iOS quirk
+    els.btnDownload.disabled = true; // will enable after small timeout (iOS canvas quirk)
     setTimeout(()=> els.btnDownload.disabled = false, 120);
-    flashStatus("Captured (receipt size) ✓");
+    flashStatus("Captured at high-res ✓");
   }
 
   function enhanceY(srcRGB){
@@ -420,9 +352,9 @@
   function downloadResult() {
     const fmt = els.fmt.value; // 'jpeg' or 'png'
     if (fmt === 'png') {
-      els.result.toBlob((blob) => saveBlob(blob, `receipt_${Date.now()}.png`), 'image/png', 1);
+      els.result.toBlob((blob) => saveBlob(blob, `scan_${Date.now()}.png`), 'image/png', 1);
     } else {
-      els.result.toBlob((blob) => saveBlob(blob, `receipt_${Date.now()}.jpg`), 'image/jpeg', 0.92);
+      els.result.toBlob((blob) => saveBlob(blob, `scan_${Date.now()}.jpg`), 'image/jpeg', 0.92);
     }
   }
   function saveBlob(blob, filename){
@@ -440,6 +372,7 @@
     els.btnStart.disabled = running;
     els.btnStop.disabled = !running;
     els.btnScan.disabled = !running || !lastWarpOK;
+    // btnDownload toggled after capture
   }
   function flashStatus(text){ els.status.textContent = text; setTimeout(()=> els.status.textContent='Ready', 1200); }
 
@@ -457,8 +390,8 @@
   els.btnScan.addEventListener('click', captureAndCrop);
   els.btnDownload.addEventListener('click', downloadResult);
 
-  // Optional console hooks
-  window.ReceiptScanner = {
+  // optional API for console
+  window.DocScannerHiRes = {
     start: ()=>els.btnStart.click(),
     stop: ()=>els.btnStop.click(),
     capture: ()=>els.btnScan.click(),
@@ -466,4 +399,3 @@
   };
 })();
 </script>
-</html>
