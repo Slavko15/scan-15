@@ -38,7 +38,7 @@ const state = {
 };
 
 self.addEventListener('message', async (event) => {
-  const { type, config, bitmap, width, height, canvas } = event.data || {};
+  const { type, config, bitmap, width, height, canvas, imageData } = event.data || {};
   try {
     if (type === 'init-canvas') {
       state.canvas = canvas;
@@ -47,21 +47,50 @@ self.addEventListener('message', async (event) => {
       state.config = { ...state.config, ...(config || {}) };
     } else if (type === 'frame') {
       await ensureCV();
-      if (!state.frameCanvas || state.frameCanvas.width !== width || state.frameCanvas.height !== height) {
-        state.frameCanvas = new OffscreenCanvas(width, height);
-        state.frameCtx = state.frameCanvas.getContext('2d');
+      let frameData = imageData;
+      if (!frameData) {
+        frameData = readBitmap(bitmap, width, height);
+        if (!frameData) {
+          throw createBitmapFallbackError();
+        }
       }
-      state.frameCtx.drawImage(bitmap, 0, 0, width, height);
-      const imageData = state.frameCtx.getImageData(0, 0, width, height);
-      bitmap.close();
-      const result = await processFrame(imageData);
+      const result = await processFrame(frameData);
       self.postMessage({ type: 'detection', data: result });
+      if (bitmap) bitmap.close?.();
     }
   } catch (error) {
     console.error(error);
-    self.postMessage({ type: 'error', data: { error: error?.message || error } });
+    self.postMessage({
+      type: 'error',
+      data: {
+        error: error?.message || error,
+        recoverable: Boolean(error?.recoverable),
+        reason: error?.reason || error?.name,
+      },
+    });
+    bitmap?.close?.();
   }
 });
+
+function readBitmap(bitmap, width, height) {
+  if (!bitmap) return null;
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  if (!state.frameCanvas || state.frameCanvas.width !== width || state.frameCanvas.height !== height) {
+    state.frameCanvas = new OffscreenCanvas(width, height);
+    state.frameCtx = state.frameCanvas.getContext('2d');
+  }
+  if (!state.frameCtx) return null;
+  state.frameCtx.drawImage(bitmap, 0, 0, width, height);
+  return state.frameCtx.getImageData(0, 0, width, height);
+}
+
+function createBitmapFallbackError() {
+  const error = new Error('bitmap-processing-unsupported');
+  error.name = 'BitmapProcessingUnsupportedError';
+  error.recoverable = true;
+  error.reason = 'bitmap-processing-unsupported';
+  return error;
+}
 
 function ensureCV() {
   if (state.cvReady) return state.cvReady;
