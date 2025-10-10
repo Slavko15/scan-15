@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Receipt Scanner</title>
+
+  <!-- Favicon (optional) -->
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📄</text></svg>">
+
+  <!-- Styles -->
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Load OpenCV.js (from official CDN) -->
+  <script>
+    const OPENCV_CDN = "https://docs.opencv.org/4.x/";
+    // Configure how OpenCV loads its WASM file
+    window.Module = {
+      locateFile: (path) => path.endsWith(".wasm") ? OPENCV_CDN + path : path,
+      onRuntimeInitialized: () => console.log("✅ OpenCV runtime ready")
+    };
+  </script>
+  <script async src="https://docs.opencv.org/4.x/opencv.js"></script>
+</head>
+
+<body>
+  <div id="scanner-root">
+    <div class="scan-ui">
+      <!-- Top bar -->
+      <div class="scan-bar">
+        <button id="btnStart" class="scan-btn">Start camera</button>
+        <button id="btnScan" class="scan-btn" disabled>Capture (High-Res)</button>
+        <button id="btnTorch" class="scan-btn" disabled>Toggle torch</button>
+
+        <select id="fmt" class="scan-select" title="Download format">
+          <option value="jpeg">JPEG (q=0.92)</option>
+          <option value="png">PNG</option>
+        </select>
+
+        <button id="btnDownload" class="scan-btn" disabled>Download</button>
+        <button id="btnStop" class="scan-btn" disabled>Stop</button>
+
+        <span id="status" class="scan-status">opencv: loading…</span>
+      </div>
+
+      <!-- 4 preview sections -->
+      <div class="scan-wrap">
+        <!-- Live Camera -->
+        <div class="scan-card">
+          <div class="scan-head">
+            <span>Camera (live)</span>
+            <span class="bar"><i id="stableBar"></i></span>
+          </div>
+          <div class="scan-body">
+            <video id="video" playsinline muted></video>
+          </div>
+          <div class="scan-hint">
+            <span class="scan-callout">Tip:</span>
+            Fill the frame, hold steady until the blue bar fills for auto-capture.
+          </div>
+        </div>
+
+        <!-- Detection View -->
+        <div class="scan-card">
+          <div class="scan-head">
+            Detection view <small id="scoreLabel" class="muted"></small>
+          </div>
+          <div class="scan-body"><canvas id="view"></canvas></div>
+        </div>
+
+        <!-- Binary edges -->
+        <div class="scan-card">
+          <div class="scan-head">Binary edges</div>
+          <div class="scan-body"><canvas id="binary"></canvas></div>
+        </div>
+
+        <!-- Final Result -->
+        <div class="scan-card">
+          <div class="scan-head">Result (receipt-ready)</div>
+          <div class="scan-body"><canvas id="result"></canvas></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main script -->
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
