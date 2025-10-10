@@ -1,3 +1,11 @@
+import {
+  SCORING_CONSTANTS,
+  matToPoints,
+  orderQuad,
+  quadSane,
+  scoreQuad,
+} from './geometry.js';
+
 (() => {
   // =========================
   // Config (tuned for receipts on iPhone Safari)
@@ -20,6 +28,18 @@
 
   // Quad smoothing
   const QUAD_SMOOTH = 0.35;           // 0..1 (higher = steadier, slower to react)
+  const MIN_RECEIPT_AR = 1.2;
+  const MAX_RECEIPT_AR = 6.0;
+  const DOWNLOAD_RETRY_DELAY = 120;
+  const CAPTURE_DEBOUNCE_MS = 400;
+  const CANNY_LOWER_MULT = 0.66;
+  const CANNY_UPPER_MULT = 1.33;
+  const CANNY_MIN_GAP = 20;
+  const CANNY_MAX = 240;
+  const POLY_APPROX_EPSILON = 0.02;
+  const MIN_CONTOUR_AREA = 10;
+  const STATUS_RESET_MS = 1200;
+  const TELEMETRY_PREFIX = '[scan]';
 
   // Refs
   const els = {
@@ -35,13 +55,39 @@
     status: document.getElementById('status'),
     fmt: document.getElementById('fmt')
   };
-  const vCtx = els.view.getContext('2d', { willReadFrequently:true });
-  const bCtx = els.binary.getContext('2d', { willReadFrequently:true });
-  const rCtx = els.result.getContext('2d', { willReadFrequently:true });
+  const vCtx = els.view.getContext('2d', { willReadFrequently: true });
+  const bCtx = els.binary.getContext('2d', { willReadFrequently: true });
+  const rCtx = els.result.getContext('2d', { willReadFrequently: true });
 
   // State
-  let stream = null, track = null, torchOn = false, timer = null;
-  let bestQuad = null, lastWarpOK = false, qSmooth = null;
+  const state = {
+    stream: null,
+    track: null,
+    torchOn: false,
+    timer: null,
+    bestQuad: null,
+    lastWarpOK: false,
+    qSmooth: null,
+    captureInProgress: false,
+    lastCaptureAt: 0,
+    warnedImageCapture: false,
+  };
+
+  function logEvent(event, detail) {
+    if (typeof detail !== 'undefined') {
+      console.info(`${TELEMETRY_PREFIX} ${event}`, detail);
+    } else {
+      console.info(`${TELEMETRY_PREFIX} ${event}`);
+    }
+  }
+
+  function releaseMats(...mats) {
+    mats.forEach((mat) => {
+      if (mat && typeof mat.delete === 'function') {
+        mat.delete();
+      }
+    });
+  }
 
   // =========================
   // Load OpenCV (JS+WASM)
@@ -70,38 +116,55 @@
       audio: false,
       video: { facingMode: 'environment', width: { ideal: VIDEO_W }, height: { ideal: VIDEO_H } }
     };
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
-    els.video.srcObject = stream;
-    track = stream.getVideoTracks()[0];
+    state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+    els.video.srcObject = state.stream;
+    state.track = state.stream.getVideoTracks()[0];
     await els.video.play();
 
     const vw = els.video.videoWidth || VIDEO_W;
     const vh = els.video.videoHeight || VIDEO_H;
     [els.view, els.binary, els.result].forEach(c => { c.width = vw; c.height = vh; });
 
-    const caps = track?.getCapabilities?.() ?? {};
+    const caps = state.track?.getCapabilities?.() ?? {};
     els.btnTorch.disabled = !caps.torch;
 
-    timer = setInterval(processFrame, PROCESS_EVERY_MS);
+    state.timer = setInterval(processFrame, PROCESS_EVERY_MS);
+    logEvent('camera-started', { width: vw, height: vh });
   }
 
   function stopCamera() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; track = null; }
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    if (state.stream) {
+      state.stream.getTracks().forEach(t => t.stop());
+      state.stream = null;
+      state.track = null;
+    }
+    state.lastWarpOK = false;
+    state.bestQuad = null;
+    state.qSmooth = null;
+    state.warnedImageCapture = false;
+    state.captureInProgress = false;
+    logEvent('camera-stopped');
   }
 
   async function toggleTorch() {
-    if (!track?.applyConstraints) return;
-    torchOn = !torchOn;
-    try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); }
-    catch(e) { torchOn = !torchOn; console.warn('Torch not supported/failure:', e); }
+    if (!state.track?.applyConstraints) return;
+    state.torchOn = !state.torchOn;
+    try {
+      await state.track.applyConstraints({ advanced: [{ torch: state.torchOn }] });
+      logEvent('torch-toggle', { enabled: state.torchOn });
+    }
+    catch(e) {
+      state.torchOn = !state.torchOn;
+      console.warn('Torch not supported/failure:', e);
+    }
   }
 
   // Highest-res frame available
   async function captureFullSensorFrame() {
-    if (track && 'ImageCapture' in window) {
+    if (state.track && 'ImageCapture' in window) {
       try {
-        const ic = new ImageCapture(track);
+        const ic = new ImageCapture(state.track);
         const blob = await ic.takePhoto();
         const bmp = await createImageBitmap(blob);
         const c = document.createElement('canvas');
@@ -109,7 +172,13 @@
         const ctx = c.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(bmp, 0, 0);
         return ctx.getImageData(0, 0, c.width, c.height);
-      } catch { /* fallback */ }
+      } catch (err) {
+        console.warn('ImageCapture failed, falling back to video frame', err);
+      }
+    } else if (!state.warnedImageCapture) {
+      logEvent('imagecapture-not-supported');
+      flashStatus('Using video frame (ImageCapture unavailable)');
+      state.warnedImageCapture = true;
     }
     const W = els.video.videoWidth, H = els.video.videoHeight;
     const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -135,127 +204,6 @@
     return 128;
   }
 
-  function matToPoints(mat) {
-    const pts = [];
-    for (let r = 0; r < mat.rows; r++) {
-      const p = mat.intPtr(r, 0);
-      pts.push({ x: p[0], y: p[1] });
-    }
-    return pts;
-  }
-
-  function quadSane(pts) {
-    if (!pts || pts.length !== 4) return false;
-    if (!pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return false;
-    if (segmentsIntersect(pts[0], pts[1], pts[2], pts[3])) return false;
-    if (segmentsIntersect(pts[1], pts[2], pts[3], pts[0])) return false;
-    const lengths = edgeLengths(pts);
-    const minEdge = Math.min(...lengths);
-    const maxEdge = Math.max(...lengths);
-    if (minEdge < 2) return false;
-    if (maxEdge / Math.max(minEdge, 1) > 8) return false;
-    return true;
-  }
-
-  function segmentsIntersect(a, b, c, d) {
-    const o1 = orientation(a, b, c);
-    const o2 = orientation(a, b, d);
-    const o3 = orientation(c, d, a);
-    const o4 = orientation(c, d, b);
-
-    if (o1 !== o2 && o3 !== o4) return true;
-    if (o1 === 0 && onSegment(a, c, b)) return true;
-    if (o2 === 0 && onSegment(a, d, b)) return true;
-    if (o3 === 0 && onSegment(c, a, d)) return true;
-    if (o4 === 0 && onSegment(c, b, d)) return true;
-    return false;
-  }
-
-  function orientation(a, b, c) {
-    const val = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    if (Math.abs(val) < 1e-6) return 0;
-    return val > 0 ? 1 : -1;
-  }
-
-  function onSegment(a, b, c) {
-    return (
-      Math.min(a.x, c.x) <= b.x && b.x <= Math.max(a.x, c.x) &&
-      Math.min(a.y, c.y) <= b.y && b.y <= Math.max(a.y, c.y)
-    );
-  }
-
-  function edgeLengths(pts) {
-    const lengths = [];
-    for (let i = 0; i < pts.length; i++) {
-      const j = (i + 1) % pts.length;
-      lengths.push(Math.hypot(pts[j].x - pts[i].x, pts[j].y - pts[i].y));
-    }
-    return lengths;
-  }
-
-  function scoreQuad(pts, area, dw, dh) {
-    const areaNorm = area / (dw * dh);
-    if (areaNorm < 0.015) return -Infinity;
-
-    const minX = Math.min(...pts.map(p => p.x));
-    const maxX = Math.max(...pts.map(p => p.x));
-    const minY = Math.min(...pts.map(p => p.y));
-    const maxY = Math.max(...pts.map(p => p.y));
-    const boundingArea = Math.max((maxX - minX) * (maxY - minY), 1);
-    const fillRatio = area / boundingArea;
-    if (fillRatio < 0.55) return -Infinity;
-
-    const widthTop = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    const widthBot = Math.hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y);
-    const heightL = Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y);
-    const heightR = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
-    const estW = Math.max(widthTop, widthBot);
-    const estH = Math.max(heightL, heightR);
-    const aspect = estH / Math.max(estW, 1);
-
-    if (RECEIPT_MODE) {
-      if (aspect < 1.1 || aspect > 6.5) return -Infinity;
-    } else {
-      if (aspect < 0.5 || aspect > 2.2) return -Infinity;
-    }
-
-    const diag1 = Math.hypot(pts[0].x - pts[2].x, pts[0].y - pts[2].y);
-    const diag2 = Math.hypot(pts[1].x - pts[3].x, pts[1].y - pts[3].y);
-    const diagScore = 1 - Math.min(Math.abs(diag1 - diag2) / Math.max(Math.max(diag1, diag2), 1), 1);
-    if (diagScore < 0.35) return -Infinity;
-
-    const angleScore = angleStrength(pts);
-
-    let score = areaNorm * 1.2 + fillRatio + angleScore * 0.8 + diagScore * 0.5;
-    if (RECEIPT_MODE) {
-      const targetAspect = 2.8;
-      const aspectScore = 1 - Math.min(Math.abs(aspect - targetAspect) / targetAspect, 1);
-      score += aspectScore;
-    } else {
-      const targetAspect = 1.0;
-      const aspectScore = 1 - Math.min(Math.abs(aspect - targetAspect) / (targetAspect + 0.5), 1);
-      score += aspectScore * 0.6;
-    }
-    return score;
-  }
-
-  function angleStrength(pts) {
-    let sum = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const prev = pts[(i + pts.length - 1) % pts.length];
-      const curr = pts[i];
-      const next = pts[(i + 1) % pts.length];
-      const v1x = prev.x - curr.x;
-      const v1y = prev.y - curr.y;
-      const v2x = next.x - curr.x;
-      const v2y = next.y - curr.y;
-      const denom = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
-      if (denom === 0) return 0;
-      const cos = Math.abs((v1x * v2x + v1y * v2y) / denom);
-      sum += 1 - Math.min(cos, 1);
-    }
-    return sum / pts.length;
-  }
 
   function refineCorners(gray, pts) {
     let corners = null;
@@ -283,8 +231,9 @@
   }
 
   function processFrame() {
-    if (!cv || !els.video.videoWidth) return;
+    if (!cv || !els.video.videoWidth || state.captureInProgress) return;
 
+    const wasWarpReady = state.lastWarpOK;
     const W = els.view.width, H = els.view.height;
     vCtx.drawImage(els.video, 0, 0, W, H);
 
@@ -296,130 +245,147 @@
     const gray = new cv.Mat();
     const blur = new cv.Mat();
     const edges = new cv.Mat();
-    const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3,3));
+    const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+    const matsToRelease = [src, small, gray, blur, edges, kernel];
+    let edgesRGBA = null;
+    let contours = null;
+    let hierarchy = null;
 
     try {
       const imgData = vCtx.getImageData(0, 0, W, H);
       src.data.set(imgData.data);
       cv.resize(src, small, new cv.Size(dw, dh), 0, 0, cv.INTER_AREA);
       cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
-      cv.GaussianBlur(gray, blur, new cv.Size(5,5), 0);
+      cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
 
       const median = computeMedian(blur);
-      const lowerGuess = Math.round(median * 0.66);
-      const upperGuess = Math.round(median * 1.33);
-      let lower = Math.max(20, Math.min(lowerGuess, upperGuess - 5));
-      let upper = Math.min(240, Math.max(upperGuess, lower + 20));
-      if (upper <= lower) { upper = Math.min(240, lower + 30); }
+      const lowerGuess = Math.round(median * CANNY_LOWER_MULT);
+      const upperGuess = Math.round(median * CANNY_UPPER_MULT);
+      let lower = Math.max(CANNY_MIN_GAP, Math.min(lowerGuess, upperGuess - 5));
+      let upper = Math.min(CANNY_MAX, Math.max(upperGuess, lower + CANNY_MIN_GAP));
+      if (upper <= lower) { upper = Math.min(CANNY_MAX, lower + CANNY_MIN_GAP + 10); }
       cv.Canny(blur, edges, lower, upper, 3, false);
       cv.dilate(edges, edges, kernel);
       cv.erode(edges, edges, kernel);
 
       // Edges preview
-      const edgesRGBA = new cv.Mat();
+      edgesRGBA = new cv.Mat();
+      matsToRelease.push(edgesRGBA);
       cv.cvtColor(edges, edgesRGBA, cv.COLOR_GRAY2RGBA);
       const bImg = new ImageData(new Uint8ClampedArray(edgesRGBA.data), dw, dh);
       const off = document.createElement('canvas'); off.width = dw; off.height = dh;
       off.getContext('2d').putImageData(bImg, 0, 0);
-      bCtx.clearRect(0,0,W,H); bCtx.drawImage(off, 0, 0, W, H);
-      edgesRGBA.delete();
+      bCtx.clearRect(0, 0, W, H); bCtx.drawImage(off, 0, 0, W, H);
 
       // Find biggest 4-pt contour
-      const contours = new cv.MatVector(), hierarchy = new cv.Mat();
+      contours = new cv.MatVector();
+      hierarchy = new cv.Mat();
       cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
       let best = null, bestScore = -Infinity;
-      for (let i=0;i<contours.size();i++) {
+      for (let i = 0; i < contours.size(); i++) {
         const cnt = contours.get(i);
         const peri = cv.arcLength(cnt, true);
         const approx = new cv.Mat();
-        cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
-        if (approx.rows === 4) {
-          const area = cv.contourArea(approx);
-          if (area > 10) {
-            const ordered = orderQuad(matToPoints(approx));
-            if (quadSane(ordered)) {
-              const score = scoreQuad(ordered, area, dw, dh);
-              if (score > bestScore) {
-                bestScore = score;
-                best = ordered.map(p => ({...p}));
+        cv.approxPolyDP(cnt, approx, POLY_APPROX_EPSILON * peri, true);
+        try {
+          if (approx.rows === 4) {
+            const area = cv.contourArea(approx);
+            if (area > MIN_CONTOUR_AREA) {
+              const ordered = orderQuad(matToPoints(approx));
+              if (quadSane(ordered)) {
+                const score = scoreQuad(ordered, area, dw, dh, { receiptMode: RECEIPT_MODE, constants: SCORING_CONSTANTS });
+                if (score > bestScore) {
+                  bestScore = score;
+                  best = ordered.map(p => ({ ...p }));
+                }
               }
             }
           }
+        } finally {
+          approx.delete();
+          cnt.delete();
         }
-        approx.delete();
-        cnt.delete();
       }
-      hierarchy.delete(); contours.delete();
+      if (hierarchy) hierarchy.delete();
+      if (contours) contours.delete();
 
       vCtx.lineWidth = 3; vCtx.strokeStyle = 'rgba(255,221,0,0.95)';
       if (best) {
         const refined = refineCorners(gray, best);
-        const scaleX = W/dw, scaleY = H/dh;
+        const scaleX = W / dw, scaleY = H / dh;
         const pts = refined.map(p => ({ x: p.x * scaleX, y: p.y * scaleY }));
 
-        // order TL,TR,BR,BL
         const ordered = orderQuad(pts);
-
-        // --- aspect guard for receipts ----
         const wTop = Math.hypot(ordered[1].x - ordered[0].x, ordered[1].y - ordered[0].y);
         const wBot = Math.hypot(ordered[2].x - ordered[3].x, ordered[2].y - ordered[3].y);
-        const hL   = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
-        const hR   = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
+        const hL = Math.hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y);
+        const hR = Math.hypot(ordered[2].x - ordered[1].x, ordered[2].y - ordered[1].y);
         const estW = Math.max(wTop, wBot);
         const estH = Math.max(hL, hR);
         const ar = estH / Math.max(1, estW);
-        // Receipts are tall-ish; ignore too-wide or absurdly tall shapes
-        if (RECEIPT_MODE && (ar < 1.2 || ar > 6.0)) {
-          lastWarpOK = false;
+
+        if (RECEIPT_MODE && (ar < MIN_RECEIPT_AR || ar > MAX_RECEIPT_AR)) {
+          state.lastWarpOK = false;
         } else {
-          // Smooth quad to reduce jitter
-          if (!qSmooth) qSmooth = ordered.map(p => ({...p}));
+          if (!state.qSmooth) state.qSmooth = ordered.map(p => ({ ...p }));
           else {
-            for (let i=0;i<4;i++){
-              qSmooth[i].x = qSmooth[i].x*(1-QUAD_SMOOTH) + ordered[i].x*QUAD_SMOOTH;
-              qSmooth[i].y = qSmooth[i].y*(1-QUAD_SMOOTH) + ordered[i].y*QUAD_SMOOTH;
+            for (let i = 0; i < 4; i++) {
+              state.qSmooth[i].x = state.qSmooth[i].x * (1 - QUAD_SMOOTH) + ordered[i].x * QUAD_SMOOTH;
+              state.qSmooth[i].y = state.qSmooth[i].y * (1 - QUAD_SMOOTH) + ordered[i].y * QUAD_SMOOTH;
             }
           }
-          bestQuad = qSmooth;
-          lastWarpOK = true;
+          state.bestQuad = state.qSmooth.map(p => ({ ...p }));
+          state.lastWarpOK = true;
 
-          // draw yellow border
           vCtx.beginPath();
-          vCtx.moveTo(bestQuad[0].x, bestQuad[0].y);
-          for (let i=1;i<4;i++) vCtx.lineTo(bestQuad[i].x, bestQuad[i].y);
+          vCtx.moveTo(state.bestQuad[0].x, state.bestQuad[0].y);
+          for (let i = 1; i < 4; i++) vCtx.lineTo(state.bestQuad[i].x, state.bestQuad[i].y);
           vCtx.closePath(); vCtx.stroke();
         }
       } else {
-        bestQuad = null; lastWarpOK = false;
+        state.bestQuad = null; state.lastWarpOK = false;
       }
-
-      src.delete(); small.delete(); gray.delete(); blur.delete(); edges.delete(); kernel.delete();
     } catch (e) {
-      try { src.delete(); small.delete(); gray.delete(); blur.delete(); edges.delete(); kernel.delete(); } catch {}
       console.error(e);
+      logEvent('process-frame-error', e);
+    } finally {
+      releaseMats(...matsToRelease);
+      if (hierarchy) hierarchy.delete();
+      if (contours) contours.delete();
+      if (wasWarpReady !== state.lastWarpOK) {
+        setButtons(Boolean(state.timer));
+      }
     }
   }
 
-  function orderQuad(pts) {
-    const sum = pts.map(p=>p.x+p.y), diff = pts.map(p=>p.x-p.y);
-    const tl = pts[sum.indexOf(Math.min(...sum))];
-    const br = pts[sum.indexOf(Math.max(...sum))];
-    const tr = pts[diff.indexOf(Math.max(...diff))];
-    const bl = pts[diff.indexOf(Math.min(...diff))];
-    return [tl,tr,br,bl];
-  }
-
   async function captureAndCrop() {
-    if (!bestQuad) { flashStatus("No document detected — hold steady."); return; }
+    const now = Date.now();
+    if (state.captureInProgress || now - state.lastCaptureAt < CAPTURE_DEBOUNCE_MS) {
+      return;
+    }
+    if (!state.bestQuad) { flashStatus("No document detected — hold steady."); return; }
+
+    state.captureInProgress = true;
+    state.lastCaptureAt = now;
+    const quadSnapshot = state.bestQuad.map(p => ({ ...p }));
 
     // 1) Capture highest-res frame
-    const frame = await captureFullSensorFrame();
+    let frame;
+    try {
+      frame = await captureFullSensorFrame();
+    } catch (err) {
+      console.error('capture failed', err);
+      flashStatus('Capture failed — try again');
+      logEvent('capture-error', err);
+      state.captureInProgress = false;
+      return;
+    }
     const W = frame.width, H = frame.height;
 
     // 2) Scale quad from preview to full-res
     const scaleX = W / els.view.width;
     const scaleY = H / els.view.height;
-    const quadHi = bestQuad.map(p => ({ x: p.x * scaleX, y: p.y * scaleY }));
+    const quadHi = quadSnapshot.map(p => ({ x: p.x * scaleX, y: p.y * scaleY }));
 
     // 3) Decide output size
     let targetW, targetH;
@@ -450,59 +416,78 @@
       else { targetH = Math.round(long); targetW = Math.round(long * aspect); }
     }
 
-    // 4) Warp from full-res to target
-    const src = new cv.Mat(H, W, cv.CV_8UC4);
-    src.data.set(frame.data);
+    logEvent('capture-start');
 
-    const srcPts = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
-      quadHi[0].x, quadHi[0].y,  quadHi[1].x, quadHi[1].y,
-      quadHi[2].x, quadHi[2].y,  quadHi[3].x, quadHi[3].y
-    ]));
-    const dstPts = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
-      0,0,  targetW-1,0,  targetW-1,targetH-1,  0,targetH-1
-    ]));
+    let canvasW;
+    let canvasH;
+    const mats = [];
+    try {
+      // 4) Warp from full-res to target
+      const src = new cv.Mat(H, W, cv.CV_8UC4);
+      src.data.set(frame.data);
+      const srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, new Float32Array([
+        quadHi[0].x, quadHi[0].y, quadHi[1].x, quadHi[1].y,
+        quadHi[2].x, quadHi[2].y, quadHi[3].x, quadHi[3].y
+      ]));
+      const dstPts = cv.matFromArray(4, 1, cv.CV_32FC2, new Float32Array([
+        0, 0, targetW - 1, 0, targetW - 1, targetH - 1, 0, targetH - 1
+      ]));
 
-    const M = cv.getPerspectiveTransform(srcPts, dstPts);
-    const srcRGB = new cv.Mat(), warped = new cv.Mat();
-    cv.cvtColor(src, srcRGB, cv.COLOR_RGBA2RGB);
-    cv.warpPerspective(srcRGB, warped, M, new cv.Size(targetW, targetH), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
+      const M = cv.getPerspectiveTransform(srcPts, dstPts);
+      const srcRGB = new cv.Mat();
+      const warped = new cv.Mat();
+      mats.push(src, srcPts, dstPts, M, srcRGB, warped);
 
-    // 5) Enhance
-    let enhanced = enhanceY(warped); // Mat RGB
+      cv.cvtColor(src, srcRGB, cv.COLOR_RGBA2RGB);
+      cv.warpPerspective(srcRGB, warped, M, new cv.Size(targetW, targetH), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
 
-    // 6) Ensure portrait orientation (receipts)
-    if (RECEIPT_MODE && enhanced.cols > enhanced.rows) {
-      const rotated = new cv.Mat();
-      cv.rotate(enhanced, rotated, cv.ROTATE_90_COUNTERCLOCKWISE);
-      enhanced.delete(); enhanced = rotated;
+      // 5) Enhance
+      let enhanced = enhanceY(warped); // Mat RGB
+
+      // 6) Ensure portrait orientation (receipts)
+      if (RECEIPT_MODE && enhanced.cols > enhanced.rows) {
+        const rotated = new cv.Mat();
+        cv.rotate(enhanced, rotated, cv.ROTATE_90_COUNTERCLOCKWISE);
+        enhanced.delete();
+        enhanced = rotated;
+      }
+
+      // 7) Resize to standardized receipt size
+      const sized = new cv.Mat();
+      cv.resize(enhanced, sized, new cv.Size(targetW, targetH), 0, 0, cv.INTER_CUBIC);
+
+      // 8) White padded canvas for uniform borders
+      canvasW = targetW + PAD * 2;
+      canvasH = targetH + PAD * 2;
+      els.result.width = canvasW; els.result.height = canvasH;
+
+      const white = new cv.Mat(canvasH, canvasW, cv.CV_8UC3, new cv.Scalar(255, 255, 255));
+      const roi = white.roi(new cv.Rect(PAD, PAD, targetW, targetH));
+      sized.copyTo(roi);
+
+      // 9) Blit to <canvas>
+      const outRGBA = new cv.Mat();
+      cv.cvtColor(white, outRGBA, cv.COLOR_RGB2RGBA);
+      const img = new ImageData(new Uint8ClampedArray(outRGBA.data), canvasW, canvasH);
+      rCtx.putImageData(img, 0, 0);
+
+      roi.delete();
+      releaseMats(outRGBA, white, sized, enhanced);
+    } catch (error) {
+      console.error('capture processing failed', error);
+      flashStatus('Processing failed — try again');
+      logEvent('capture-processing-error', error);
+    } finally {
+      releaseMats(...mats);
+      els.btnDownload.disabled = true; // minor iOS quirk
+      setTimeout(() => els.btnDownload.disabled = false, DOWNLOAD_RETRY_DELAY);
+      if (canvasW && canvasH) {
+        flashStatus("Captured (receipt size) ✓");
+        logEvent('capture-success', { width: canvasW, height: canvasH });
+      }
+      state.captureInProgress = false;
+      setButtons(Boolean(state.timer));
     }
-
-    // 7) Resize to standardized receipt size
-    const sized = new cv.Mat();
-    cv.resize(enhanced, sized, new cv.Size(targetW, targetH), 0, 0, cv.INTER_CUBIC);
-
-    // 8) White padded canvas for uniform borders
-    const canvasW = targetW + PAD*2;
-    const canvasH = targetH + PAD*2;
-    els.result.width = canvasW; els.result.height = canvasH;
-
-    const white = new cv.Mat(canvasH, canvasW, cv.CV_8UC3, new cv.Scalar(255,255,255));
-    const roi = white.roi(new cv.Rect(PAD, PAD, targetW, targetH));
-    sized.copyTo(roi);
-
-    // 9) Blit to <canvas>
-    const outRGBA = new cv.Mat();
-    cv.cvtColor(white, outRGBA, cv.COLOR_RGB2RGBA);
-    const img = new ImageData(new Uint8ClampedArray(outRGBA.data), canvasW, canvasH);
-    rCtx.putImageData(img, 0, 0);
-
-    // cleanup
-    outRGBA.delete(); white.delete(); sized.delete(); enhanced.delete();
-    warped.delete(); srcRGB.delete(); M.delete(); srcPts.delete(); dstPts.delete(); src.delete();
-
-    els.btnDownload.disabled = true; // minor iOS quirk
-    setTimeout(()=> els.btnDownload.disabled = false, 120);
-    flashStatus("Captured (receipt size) ✓");
   }
 
   function enhanceY(srcRGB){
@@ -528,15 +513,29 @@
   // =========================
   // Download
   // =========================
-  function downloadResult() {
+  async function downloadResult() {
     const fmt = els.fmt.value; // 'jpeg' or 'png'
-    if (fmt === 'png') {
-      els.result.toBlob((blob) => saveBlob(blob, `receipt_${Date.now()}.png`), 'image/png', 1);
-    } else {
-      els.result.toBlob((blob) => saveBlob(blob, `receipt_${Date.now()}.jpg`), 'image/jpeg', 0.92);
+    const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
+    const quality = fmt === 'png' ? 1 : 0.92;
+    try {
+      const blob = await new Promise((resolve, reject) => {
+        els.result.toBlob((result) => {
+          if (result) resolve(result);
+          else reject(new Error('Canvas produced an empty blob'));
+        }, mime, quality);
+      });
+      const filename = `receipt_${Date.now()}.${fmt === 'png' ? 'png' : 'jpg'}`;
+      saveBlob(blob, filename);
+      flashStatus('Download ready ✓');
+      logEvent('download', { format: fmt, size: blob.size });
+    } catch (err) {
+      console.error('download failed', err);
+      flashStatus('Download failed — retry');
+      logEvent('download-error', err);
     }
   }
   function saveBlob(blob, filename){
+    if (!blob) throw new Error('Missing blob data');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = filename;
@@ -550,18 +549,35 @@
   function setButtons(running){
     els.btnStart.disabled = running;
     els.btnStop.disabled = !running;
-    els.btnScan.disabled = !running || !lastWarpOK;
+    els.btnScan.disabled = !running || !state.lastWarpOK || state.captureInProgress;
   }
-  function flashStatus(text){ els.status.textContent = text; setTimeout(()=> els.status.textContent='Ready', 1200); }
+  function flashStatus(text){ els.status.textContent = text; setTimeout(()=> els.status.textContent='Ready', STATUS_RESET_MS); }
 
   (async function init(){
-    try { await loadOpenCV(); els.status.textContent = 'opencv: ready'; setButtons(false); }
-    catch(e){ els.status.textContent = 'opencv: failed to load'; console.error(e); }
+    try {
+      await loadOpenCV();
+      els.status.textContent = 'opencv: ready';
+      setButtons(false);
+      logEvent('opencv-ready');
+    }
+    catch(e){
+      els.status.textContent = 'opencv: failed to load';
+      console.error(e);
+      logEvent('opencv-load-error', e);
+    }
   })();
 
   els.btnStart.addEventListener('click', async ()=>{
-    try { await startCamera(); setButtons(true); els.status.textContent='Camera: on'; }
-    catch(e){ els.status.textContent='Camera: failed'; console.error(e); }
+    try {
+      await startCamera();
+      setButtons(true);
+      els.status.textContent='Camera: on';
+    }
+    catch(e){
+      els.status.textContent='Camera: failed';
+      console.error(e);
+      logEvent('camera-start-error', e);
+    }
   });
   els.btnStop.addEventListener('click', ()=>{ stopCamera(); setButtons(false); els.status.textContent='Camera: off'; });
   els.btnTorch.addEventListener('click', toggleTorch);
@@ -573,6 +589,7 @@
     start: ()=>els.btnStart.click(),
     stop: ()=>els.btnStop.click(),
     capture: ()=>els.btnScan.click(),
-    torch: toggleTorch
+    torch: toggleTorch,
+    download: ()=>{ downloadResult(); }
   };
 })();

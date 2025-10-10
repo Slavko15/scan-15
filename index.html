@@ -39,7 +39,7 @@
         <article class="scan-panel">
           <h2 class="scan-panel-title">Camera preview</h2>
           <div class="scan-frame">
-            <video id="video" playsinline muted></video>
+            <video id="video" playsinline muted aria-label="Live camera preview"></video>
           </div>
           <p class="scan-hint">
             <span class="scan-tag">Tip</span>
@@ -50,26 +50,26 @@
         <article class="scan-panel">
           <h2 class="scan-panel-title">Detection view</h2>
           <div class="scan-frame">
-            <canvas id="view"></canvas>
+            <canvas id="view" role="img" aria-label="Detected quadrilateral preview"></canvas>
           </div>
         </article>
 
         <article class="scan-panel">
           <h2 class="scan-panel-title">Binary edges</h2>
           <div class="scan-frame">
-            <canvas id="binary"></canvas>
+            <canvas id="binary" role="img" aria-label="Binary edge preview"></canvas>
           </div>
         </article>
 
         <article class="scan-panel">
           <h2 class="scan-panel-title">Final result</h2>
           <div class="scan-frame">
-            <canvas id="result"></canvas>
+            <canvas id="result" role="img" aria-label="Cropped receipt result"></canvas>
           </div>
         </article>
       </section>
     </main>
 
-    <script src="app.js" defer></script>
+    <script type="module" src="app.js" defer></script>
   </body>
 </html>
