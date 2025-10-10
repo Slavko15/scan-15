@@ -55,9 +55,7 @@ self.addEventListener('message', async (event) => {
       const imageData = state.frameCtx.getImageData(0, 0, width, height);
       bitmap.close();
       const result = await processFrame(imageData);
-      const transfers = [];
-      if (result?.binaryBitmap) transfers.push(result.binaryBitmap);
-      self.postMessage({ type: 'detection', data: result }, transfers);
+      self.postMessage({ type: 'detection', data: result });
     }
   } catch (error) {
     console.error(error);
@@ -364,35 +362,19 @@ async function processFrame(imageData) {
     state.prevQuad = null;
   }
 
-  let binaryBitmap = null;
-  let binaryImageData = null;
-  const fusedRGBA = new cv.Mat();
-  cv.cvtColor(fused, fusedRGBA, cv.COLOR_GRAY2RGBA);
-
   if (state.canvasCtx) {
     if (!state.previewCanvas || state.previewCanvas.width !== dw || state.previewCanvas.height !== dh) {
       state.previewCanvas = new OffscreenCanvas(dw, dh);
       state.previewCtx = state.previewCanvas.getContext('2d');
     }
+    const fusedRGBA = new cv.Mat();
+    cv.cvtColor(fused, fusedRGBA, cv.COLOR_GRAY2RGBA);
     const imageDataPreview = new ImageData(new Uint8ClampedArray(fusedRGBA.data), dw, dh);
     state.previewCtx.putImageData(imageDataPreview, 0, 0);
     state.canvasCtx.clearRect(0, 0, canvasSize.width, canvasSize.height);
     state.canvasCtx.drawImage(state.previewCanvas, 0, 0, canvasSize.width, canvasSize.height);
-  } else {
-    const imageDataPreview = new ImageData(new Uint8ClampedArray(fusedRGBA.data), dw, dh);
-    if (typeof self.createImageBitmap === 'function') {
-      try {
-        binaryBitmap = await createImageBitmap(imageDataPreview);
-      } catch (err) {
-        console.warn('createImageBitmap failed in detector worker fallback', err);
-        binaryBitmap = null;
-      }
-    }
-    if (!binaryBitmap) {
-      binaryImageData = imageDataPreview;
-    }
+    fusedRGBA.delete();
   }
-  fusedRGBA.delete();
 
   const scaleX = W / dw;
   const scaleY = H / dh;
@@ -436,10 +418,6 @@ async function processFrame(imageData) {
     confidence,
     detectionSize: { width: dw, height: dh },
     showManualHint,
-    binaryBitmap,
-    binaryImageData,
-    binaryWidth: dw,
-    binaryHeight: dh,
   };
 }
 
