@@ -245,6 +245,55 @@ body {
   }
 }
 
+.scan-toast-host {
+  position: fixed;
+  top: 1.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  z-index: 2000;
+  pointer-events: none;
+  width: min(90vw, 22rem);
+}
+
+.scan-toast {
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.35);
+  font-size: 0.95rem;
+  line-height: 1.3;
+  opacity: 0;
+  transform: translateY(-12px);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.scan-toast--visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.scan-toast--error {
+  background: rgba(220, 38, 38, 0.92);
+}
+
+.scan-toast--warning {
+  background: rgba(217, 119, 6, 0.92);
+}
+
+.scan-toast--success {
+  background: rgba(22, 163, 74, 0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-toast {
+    transition: opacity 0.01ms linear, transform 0.01ms linear;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --scan-bg: #0f172a;
