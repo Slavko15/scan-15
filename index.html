@@ -22,6 +22,8 @@
           <button id="btnTorch" class="scan-btn" disabled>Toggle torch</button>
           <button id="btnDownload" class="scan-btn" disabled>Download</button>
           <button id="btnStop" class="scan-btn" disabled>Stop</button>
+          <button id="btnAdjust" class="scan-btn" disabled>Adjust shape</button>
+          <button id="btnResetAdjust" class="scan-btn" disabled>Reset shape</button>
         </div>
         <div class="scan-status-bar">
           <span id="status" class="scan-status" role="status" aria-live="polite">opencv: loading…</span>
@@ -31,6 +33,17 @@
               <option value="jpeg">JPEG</option>
               <option value="png">PNG</option>
             </select>
+          </label>
+          <label class="scan-format">
+            <span class="scan-format-label">Preset</span>
+            <select id="preset" class="scan-select">
+              <option value="photo">Photo</option>
+              <option value="scanner" selected>Scanner</option>
+            </select>
+          </label>
+          <label class="scan-toggle">
+            <input type="checkbox" id="toggleBW" class="scan-toggle-input" checked />
+            <span class="scan-toggle-label">Black &amp; white</span>
           </label>
         </div>
       </section>
@@ -49,14 +62,19 @@
 
         <article class="scan-panel">
           <h2 class="scan-panel-title">Detection view</h2>
-          <div class="scan-frame">
+          <div class="scan-frame scan-frame--stacked">
             <canvas id="view" role="img" aria-label="Detected quadrilateral preview"></canvas>
+            <canvas id="overlay" class="scan-overlay" aria-hidden="true"></canvas>
           </div>
+          <p id="adjustHint" class="scan-hint" hidden>
+            <span class="scan-tag">Manual</span>
+            Drag the handles to fine-tune the crop. Tap Reset to start over.
+          </p>
         </article>
 
         <article class="scan-panel">
           <h2 class="scan-panel-title">Binary edges</h2>
-          <div class="scan-frame">
+          <div class="scan-frame scan-frame--stacked">
             <canvas id="binary" role="img" aria-label="Binary edge preview"></canvas>
           </div>
         </article>
