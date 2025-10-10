@@ -13,6 +13,18 @@ const OPENCV_BASES = [
   { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
 
+function shouldSkipVariant(base) {
+  if (!base || base[0] !== '/') return false;
+  try {
+    const path = typeof self !== 'undefined' && self.location ? self.location.pathname : '';
+    if (!path) return false;
+    return !path.includes(base);
+  } catch (err) {
+    console.warn('failed to evaluate worker location', err);
+    return false;
+  }
+}
+
 async function loadClassicScript(url) {
   const response = await fetch(url);
   if (!response.ok) {
@@ -107,6 +119,9 @@ function ensureCV() {
   state.cvReady = (async () => {
     for (const variant of OPENCV_BASES) {
       try {
+        if (shouldSkipVariant(variant.base)) {
+          continue;
+        }
         await new Promise((resolve, reject) => {
           if (self.cv && cv.getBuildInformation) {
             resolve();
