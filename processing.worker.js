@@ -4,6 +4,16 @@ const OPENCV_BASES = [
   { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
 
+async function loadClassicScript(url) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+  }
+  const source = await response.text();
+  const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
+  loader(self.Module || {}, self);
+}
+
 const state = {
   cvReady: null,
   frameCanvas: null,
@@ -42,11 +52,7 @@ function ensureCV() {
             locateFile: (path) => `${variant.base}${path}`,
             onRuntimeInitialized() { resolve(); },
           };
-          try {
-            importScripts(`${variant.base}${variant.script}`);
-          } catch (err) {
-            reject(err);
-          }
+          loadClassicScript(`${variant.base}${variant.script}`).catch(reject);
         });
         return;
       } catch (err) {

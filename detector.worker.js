@@ -13,6 +13,16 @@ const OPENCV_BASES = [
   { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
 
+async function loadClassicScript(url) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+  }
+  const source = await response.text();
+  const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
+  loader(self.Module || {}, self);
+}
+
 const HISTORY_WINDOW = 5;
 const TOP_N = 5;
 const SMOOTHING = 0.35;
@@ -106,11 +116,7 @@ function ensureCV() {
             locateFile: (path) => `${variant.base}${path}`,
             onRuntimeInitialized() { resolve(); },
           };
-          try {
-            importScripts(`${variant.base}${variant.script}`);
-          } catch (err) {
-            reject(err);
-          }
+          loadClassicScript(`${variant.base}${variant.script}`).catch(reject);
         });
         self.postMessage({ type: 'ready', data: { variant } });
         return;
@@ -127,7 +133,7 @@ function ensureTF() {
   if (state.tfReady) return state.tfReady;
   state.tfReady = (async () => {
     try {
-      importScripts('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js');
+      await loadClassicScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js');
       if (self.tf?.setBackend) {
         try {
           await tf.setBackend('webgpu');
@@ -154,7 +160,7 @@ function ensureORT() {
   if (state.ortReady) return state.ortReady;
   state.ortReady = (async () => {
     try {
-      importScripts('https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.webgpu.min.js');
+      await loadClassicScript('https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.webgpu.min.js');
       if (self.ort?.env) {
         try {
           if (self.navigator?.gpu) {
