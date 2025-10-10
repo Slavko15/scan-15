@@ -2,6 +2,7 @@ import {
   orderQuad,
   quadSane,
 } from './geometry.js';
+import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
 
 (() => {
   const OPENCV_BASES = [
@@ -76,6 +77,7 @@ import {
     binaryOffscreen: false,
     hasSIMD: false,
     autoShowManual: false,
+    fixture: null,
   };
 
   function logEvent(event, detail) {
@@ -87,12 +89,15 @@ import {
   }
 
   function setButtons(running) {
-    els.btnStart.disabled = running;
-    els.btnStop.disabled = !running;
-    const canCapture = running && !!state.bestQuad && !state.captureInProgress;
+    const hasFixture = Boolean(state.fixture);
+    const active = running || hasFixture;
+    els.btnStart.disabled = active;
+    els.btnStop.disabled = !running || hasFixture;
+    els.btnTorch.disabled = !state.track || hasFixture;
+    const canCapture = active && !!state.bestQuad && !state.captureInProgress;
     els.btnScan.disabled = !canCapture;
-    els.btnAdjust.disabled = !running;
-    els.btnResetAdjust.disabled = !running || (!state.manualEnabled && !state.manualQuad);
+    els.btnAdjust.disabled = !active;
+    els.btnResetAdjust.disabled = !active || (!state.manualEnabled && !state.manualQuad);
   }
 
   function flashStatus(text) {
@@ -170,7 +175,14 @@ import {
   function drawDetectionOverlay(quad) {
     overlayCtx.clearRect(0, 0, els.overlay.width, els.overlay.height);
     const hasViewSize = els.view.width > 0 && els.view.height > 0;
-    if (hasViewSize && els.video.readyState >= 2 && !els.video.paused && !els.video.ended) {
+    if (state.fixture?.image && hasViewSize) {
+      try {
+        viewCtx.drawImage(state.fixture.image, 0, 0, els.view.width, els.view.height);
+      } catch (err) {
+        console.warn('fixture draw failed', err);
+        viewCtx.clearRect(0, 0, els.view.width, els.view.height);
+      }
+    } else if (hasViewSize && els.video.readyState >= 2 && !els.video.paused && !els.video.ended) {
       try {
         viewCtx.drawImage(els.video, 0, 0, els.view.width, els.view.height);
       } catch (err) {
@@ -259,6 +271,49 @@ import {
     els.view.height = height;
     els.overlay.width = width;
     els.overlay.height = height;
+  }
+
+  async function loadFixtureFromQuery() {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const fixtureName = params.get('fixture');
+    if (!fixtureName) return null;
+    const fixtureConfig = RECEIPT_FIXTURES[fixtureName];
+    if (!fixtureConfig) {
+      flashStatus(`Unknown fixture: ${fixtureName}`);
+      return null;
+    }
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = fixtureConfig.src || `tests/${fixtureName}`;
+    try {
+      await image.decode();
+    } catch (err) {
+      console.error('Failed to load fixture image', err);
+      flashStatus('Fixture failed to load');
+      return null;
+    }
+
+    state.fixture = {
+      name: fixtureName,
+      image,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      quad: buildFixtureQuad(fixtureName, image.naturalWidth, image.naturalHeight),
+    };
+    els.video.style.display = 'none';
+    updateOverlaySize(state.fixture.width, state.fixture.height);
+    state.bestQuad = state.fixture.quad.map((p) => ({ ...p }));
+    state.autoQuad = state.bestQuad.map((p) => ({ ...p }));
+    state.detectionConfidence = 1;
+    state.detectionSize = { width: state.fixture.width, height: state.fixture.height };
+    drawDetectionOverlay(state.bestQuad);
+    setButtons(true);
+    els.status.textContent = `Fixture: ${fixtureName}`;
+    flashStatus('Fixture ready — adjust or capture');
+    logEvent('fixture-loaded', { name: fixtureName });
+    ensureProcessorWorker();
+    return state.fixture;
   }
 
   function scheduleDetectionFrame() {
@@ -375,55 +430,6 @@ import {
       els.btnAdjust.classList.remove('scan-btn--attention');
     }
     scheduleDetectionFrame();
-  }
-
-  function drawDetectionOverlay(quad) {
-    overlayCtx.clearRect(0, 0, els.overlay.width, els.overlay.height);
-    viewCtx.clearRect(0, 0, els.view.width, els.view.height);
-    if (!quad || quad.length !== 4) return;
-    const ctx = overlayCtx;
-    ctx.save();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = state.manualEnabled ? 'rgba(56, 189, 248, 0.9)' : 'rgba(255,221,0,0.95)';
-    ctx.beginPath();
-    ctx.moveTo(quad[0].x, quad[0].y);
-    for (let i = 1; i < quad.length; i += 1) {
-      ctx.lineTo(quad[i].x, quad[i].y);
-    }
-    ctx.closePath();
-    ctx.stroke();
-    if (state.manualEnabled) {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.font = '16px "Inter", sans-serif';
-      ctx.fillText('Manual crop', 12, 24);
-      drawHandles(quad);
-    } else {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-      ctx.font = '16px "Inter", sans-serif';
-      ctx.fillText(`Auto • ${(state.detectionConfidence * 100).toFixed(0)}%`, 12, 24);
-    }
-    ctx.restore();
-  }
-
-  function drawHandles(quad) {
-    const ctx = overlayCtx;
-    ctx.save();
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
-    quad.forEach((pt, idx) => {
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, HANDLE_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 14px "Inter", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(idx + 1), pt.x, pt.y);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
-    });
-    ctx.restore();
   }
 
   function enableManualAdjust() {
@@ -657,7 +663,9 @@ import {
 
     let bitmap;
     try {
-      if (state.track && 'ImageCapture' in window) {
+      if (state.fixture?.image) {
+        bitmap = await createImageBitmap(state.fixture.image);
+      } else if (state.track && 'ImageCapture' in window) {
         const ic = new ImageCapture(state.track);
         const blob = await ic.takePhoto();
         bitmap = await createImageBitmap(blob);
@@ -800,6 +808,12 @@ import {
   }
 
   async function init() {
+    setupDeviceMotion();
+    const fixture = await loadFixtureFromQuery();
+    if (fixture) {
+      handleDetectionLoop();
+      return;
+    }
     try {
       await loadOpenCV(() => {
         els.status.textContent = 'opencv: ready';
@@ -807,7 +821,6 @@ import {
       ensureDetectorWorker();
       ensureProcessorWorker();
       setButtons(false);
-      setupDeviceMotion();
       handleDetectionLoop();
     } catch (err) {
       console.error(err);
