@@ -5,13 +5,12 @@ const OPENCV_BASES = [
 ];
 
 async function loadClassicScript(url) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+  // Use importScripts for worker context (safer than Function constructor)
+  try {
+    self.importScripts(url);
+  } catch (err) {
+    throw new Error(`Failed to load script from ${url}: ${err.message}`);
   }
-  const source = await response.text();
-  const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
-  loader(self.Module || {}, self);
 }
 
 const state = {
@@ -75,60 +74,77 @@ async function processCapture(bitmap, quad, previewSize, options) {
   const imageData = state.frameCtx.getImageData(0, 0, width, height);
   bitmap.close();
 
-  const src = cv.matFromImageData(imageData);
-  const srcRGB = new cv.Mat();
-  cv.cvtColor(src, srcRGB, cv.COLOR_RGBA2RGB);
+  // Track all Mat objects for cleanup
+  const mats = [];
+  
+  try {
+    const src = cv.matFromImageData(imageData);
+    mats.push(src);
+    const srcRGB = new cv.Mat();
+    mats.push(srcRGB);
+    cv.cvtColor(src, srcRGB, cv.COLOR_RGBA2RGB);
 
-  const scaleX = width / previewSize.width;
-  const scaleY = height / previewSize.height;
-  const quadHi = quad.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
+    const scaleX = width / previewSize.width;
+    const scaleY = height / previewSize.height;
+    const quadHi = quad.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
 
-  const { targetW, targetH } = computeTargetSize(quadHi, options);
+    const { targetW, targetH } = computeTargetSize(quadHi, options);
 
-  const srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, new Float32Array([
-    quadHi[0].x, quadHi[0].y,
-    quadHi[1].x, quadHi[1].y,
-    quadHi[2].x, quadHi[2].y,
-    quadHi[3].x, quadHi[3].y,
-  ]));
-  const dstPts = cv.matFromArray(4, 1, cv.CV_32FC2, new Float32Array([
-    0, 0, targetW - 1, 0, targetW - 1, targetH - 1, 0, targetH - 1,
-  ]));
+    const srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, new Float32Array([
+      quadHi[0].x, quadHi[0].y,
+      quadHi[1].x, quadHi[1].y,
+      quadHi[2].x, quadHi[2].y,
+      quadHi[3].x, quadHi[3].y,
+    ]));
+    mats.push(srcPts);
+    const dstPts = cv.matFromArray(4, 1, cv.CV_32FC2, new Float32Array([
+      0, 0, targetW - 1, 0, targetW - 1, targetH - 1, 0, targetH - 1,
+    ]));
+    mats.push(dstPts);
 
-  const M = cv.getPerspectiveTransform(srcPts, dstPts);
-  const warped = new cv.Mat();
-  cv.warpPerspective(srcRGB, warped, M, new cv.Size(targetW, targetH), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
+    const M = cv.getPerspectiveTransform(srcPts, dstPts);
+    mats.push(M);
+    const warped = new cv.Mat();
+    mats.push(warped);
+    cv.warpPerspective(srcRGB, warped, M, new cv.Size(targetW, targetH), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
 
-  const enhanced = enhanceAndFormat(warped, options);
+    const enhanced = enhanceAndFormat(warped, options);
+    // enhanced.mat will be cleaned up later
 
-  let outputMat = enhanced.mat;
-  if (options.receiptMode && outputMat.cols > outputMat.rows) {
-    const rotated = new cv.Mat();
-    cv.rotate(outputMat, rotated, cv.ROTATE_90_COUNTERCLOCKWISE);
+    let outputMat = enhanced.mat;
+    if (options.receiptMode && outputMat.cols > outputMat.rows) {
+      const rotated = new cv.Mat();
+      cv.rotate(outputMat, rotated, cv.ROTATE_90_COUNTERCLOCKWISE);
+      outputMat.delete();
+      outputMat = rotated;
+    }
+
+    const padded = padOutput(outputMat, options.padding);
     outputMat.delete();
-    outputMat = rotated;
+
+    const bitmapResult = await matToBitmap(padded.mat);
+    const meta = {
+      width: padded.width,
+      height: padded.height,
+      mode: enhanced.mode,
+      preset: options.preset,
+    };
+
+    padded.mat.delete();
+
+    return { imageBitmap: bitmapResult, width: padded.width, height: padded.height, meta };
+  } finally {
+    // Clean up all Mat objects
+    mats.forEach(mat => {
+      try {
+        if (mat && typeof mat.delete === 'function') {
+          mat.delete();
+        }
+      } catch (err) {
+        console.warn('Failed to delete Mat object', err);
+      }
+    });
   }
-
-  const padded = padOutput(outputMat, options.padding);
-  outputMat.delete();
-
-  const bitmapResult = await matToBitmap(padded.mat);
-  const meta = {
-    width: padded.width,
-    height: padded.height,
-    mode: enhanced.mode,
-    preset: options.preset,
-  };
-
-  src.delete();
-  srcRGB.delete();
-  warped.delete();
-  srcPts.delete();
-  dstPts.delete();
-  M.delete();
-  padded.mat.delete();
-
-  return { imageBitmap: bitmapResult, width: padded.width, height: padded.height, meta };
 }
 
 function computeTargetSize(quad, options) {
@@ -161,65 +177,94 @@ function computeTargetSize(quad, options) {
 }
 
 function enhanceAndFormat(src, options) {
-  const ycrcb = new cv.Mat();
-  cv.cvtColor(src, ycrcb, cv.COLOR_RGB2YCrCb);
-  const channels = new cv.MatVector();
-  cv.split(ycrcb, channels);
-  const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
-  clahe.apply(channels.get(0), channels.get(0));
-  clahe.delete();
-  const merged = new cv.Mat();
-  cv.merge(channels, merged);
-  const enhancedRGB = new cv.Mat();
-  cv.cvtColor(merged, enhancedRGB, cv.COLOR_YCrCb2RGB);
-  ycrcb.delete();
-  channels.delete();
-  merged.delete();
+  const mats = [];
+  
+  try {
+    const ycrcb = new cv.Mat();
+    mats.push(ycrcb);
+    cv.cvtColor(src, ycrcb, cv.COLOR_RGB2YCrCb);
+    const channels = new cv.MatVector();
+    cv.split(ycrcb, channels);
+    const clahe = new cv.CLAHE(2.0, new cv.Size(8, 8));
+    clahe.apply(channels.get(0), channels.get(0));
+    clahe.delete();
+    const merged = new cv.Mat();
+    mats.push(merged);
+    cv.merge(channels, merged);
+    const enhancedRGB = new cv.Mat();
+    mats.push(enhancedRGB);
+    cv.cvtColor(merged, enhancedRGB, cv.COLOR_YCrCb2RGB);
+    channels.delete();
 
-  if (options.blackWhite) {
-    const gray = new cv.Mat();
-    cv.cvtColor(enhancedRGB, gray, cv.COLOR_RGB2GRAY);
-    const bw = sauvola(gray, 31, 0.5, 128);
-    gray.delete();
-    const cleaned = new cv.Mat();
-    cv.medianBlur(bw, cleaned, 3);
-    bw.delete();
+    if (options.blackWhite) {
+      const gray = new cv.Mat();
+      cv.cvtColor(enhancedRGB, gray, cv.COLOR_RGB2GRAY);
+      const bw = sauvola(gray, 31, 0.5, 128);
+      gray.delete();
+      const cleaned = new cv.Mat();
+      cv.medianBlur(bw, cleaned, 3);
+      bw.delete();
+      const rgba = new cv.Mat();
+      cv.cvtColor(cleaned, rgba, cv.COLOR_GRAY2RGBA);
+      cleaned.delete();
+      return { mat: rgba, mode: 'bw' };
+    }
+
     const rgba = new cv.Mat();
-    cv.cvtColor(cleaned, rgba, cv.COLOR_GRAY2RGBA);
-    enhancedRGB.delete();
-    cleaned.delete();
-    return { mat: rgba, mode: 'bw' };
+    cv.cvtColor(enhancedRGB, rgba, cv.COLOR_RGB2RGBA);
+    return { mat: rgba, mode: 'color' };
+  } finally {
+    // Clean up temporary mats (but not the returned mat)
+    mats.forEach(mat => {
+      try {
+        if (mat && typeof mat.delete === 'function') {
+          mat.delete();
+        }
+      } catch (err) {
+        console.warn('Failed to delete Mat object in enhanceAndFormat', err);
+      }
+    });
   }
-
-  const rgba = new cv.Mat();
-  cv.cvtColor(enhancedRGB, rgba, cv.COLOR_RGB2RGBA);
-  enhancedRGB.delete();
-  return { mat: rgba, mode: 'color' };
 }
 
 function sauvola(gray, windowSize = 25, k = 0.5, r = 128) {
-  const size = new cv.Size(windowSize, windowSize);
-  const grayF = new cv.Mat();
-  gray.convertTo(grayF, cv.CV_32F);
-  const mean = new cv.Mat();
-  const sqMean = new cv.Mat();
-  cv.boxFilter(grayF, mean, cv.CV_32F, size);
-  cv.sqrBoxFilter(grayF, sqMean, cv.CV_32F, size);
-  const dst = new cv.Mat(gray.rows, gray.cols, cv.CV_8UC1);
-  const srcData = grayF.data32F;
-  const meanData = mean.data32F;
-  const sqData = sqMean.data32F;
-  const dstData = dst.data;
-  for (let i = 0; i < srcData.length; i += 1) {
-    const mu = meanData[i];
-    const sigma = Math.sqrt(Math.max(sqData[i] - mu * mu, 0));
-    const threshold = mu * (1 + k * ((sigma / r) - 1));
-    dstData[i] = srcData[i] > threshold ? 255 : 0;
+  const mats = [];
+  
+  try {
+    const size = new cv.Size(windowSize, windowSize);
+    const grayF = new cv.Mat();
+    mats.push(grayF);
+    gray.convertTo(grayF, cv.CV_32F);
+    const mean = new cv.Mat();
+    mats.push(mean);
+    const sqMean = new cv.Mat();
+    mats.push(sqMean);
+    cv.boxFilter(grayF, mean, cv.CV_32F, size);
+    cv.sqrBoxFilter(grayF, sqMean, cv.CV_32F, size);
+    const dst = new cv.Mat(gray.rows, gray.cols, cv.CV_8UC1);
+    const srcData = grayF.data32F;
+    const meanData = mean.data32F;
+    const sqData = sqMean.data32F;
+    const dstData = dst.data;
+    for (let i = 0; i < srcData.length; i += 1) {
+      const mu = meanData[i];
+      const sigma = Math.sqrt(Math.max(sqData[i] - mu * mu, 0));
+      const threshold = mu * (1 + k * ((sigma / r) - 1));
+      dstData[i] = srcData[i] > threshold ? 255 : 0;
+    }
+    return dst;
+  } finally {
+    // Clean up temporary mats (but not dst which is returned)
+    mats.forEach(mat => {
+      try {
+        if (mat && typeof mat.delete === 'function') {
+          mat.delete();
+        }
+      } catch (err) {
+        console.warn('Failed to delete Mat object in sauvola', err);
+      }
+    });
   }
-  grayF.delete();
-  mean.delete();
-  sqMean.delete();
-  return dst;
 }
 
 function padOutput(mat, padding) {

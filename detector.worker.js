@@ -14,13 +14,12 @@ const OPENCV_BASES = [
 ];
 
 async function loadClassicScript(url) {
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+  // Use importScripts for worker context (safer than Function constructor)
+  try {
+    self.importScripts(url);
+  } catch (err) {
+    throw new Error(`Failed to load script from ${url}: ${err.message}`);
   }
-  const source = await response.text();
-  const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
-  loader(self.Module || {}, self);
 }
 
 const HISTORY_WINDOW = 5;
@@ -260,200 +259,225 @@ async function processFrame(imageData) {
     }
   }
   const { downscale, receiptMode, canvasSize } = state.config;
-  const src = cv.matFromImageData(imageData);
-  const W = src.cols;
-  const H = src.rows;
-  const dw = Math.max(160, Math.round(W * downscale));
-  const dh = Math.max(160, Math.round(H * downscale));
+  
+  // Track all Mat objects for cleanup
+  const mats = [];
+  
+  try {
+    const src = cv.matFromImageData(imageData);
+    mats.push(src);
+    const W = src.cols;
+    const H = src.rows;
+    const dw = Math.max(160, Math.round(W * downscale));
+    const dh = Math.max(160, Math.round(H * downscale));
 
-  const small = new cv.Mat();
-  cv.resize(src, small, new cv.Size(dw, dh), 0, 0, cv.INTER_AREA);
+    const small = new cv.Mat();
+    mats.push(small);
+    cv.resize(src, small, new cv.Size(dw, dh), 0, 0, cv.INTER_AREA);
 
-  const gray = new cv.Mat();
-  cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
+    const gray = new cv.Mat();
+    mats.push(gray);
+    cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
 
-  const blur = new cv.Mat();
-  cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
+    const blur = new cv.Mat();
+    mats.push(blur);
+    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0);
 
-  const median = computeMedian(blur);
-  const lower = Math.max(30, Math.round(median * 0.66));
-  const upper = Math.min(240, Math.round(median * 1.33));
+    const median = computeMedian(blur);
+    const lower = Math.max(30, Math.round(median * 0.66));
+    const upper = Math.min(240, Math.round(median * 1.33));
 
-  const edges = new cv.Mat();
-  cv.Canny(blur, edges, lower, Math.max(lower + 30, upper), 3, false);
+    const edges = new cv.Mat();
+    mats.push(edges);
+    cv.Canny(blur, edges, lower, Math.max(lower + 30, upper), 3, false);
 
-  const kernelSize = ensureOdd(Math.min(dw, dh) / 32, 13);
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(kernelSize, kernelSize));
-  cv.morphologyEx(edges, edges, cv.MORPH_CLOSE, kernel);
+    const kernelSize = ensureOdd(Math.min(dw, dh) / 32, 13);
+    const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(kernelSize, kernelSize));
+    mats.push(kernel);
+    cv.morphologyEx(edges, edges, cv.MORPH_CLOSE, kernel);
 
-  const adaptive = new cv.Mat();
-  const blockSize = ensureOdd(Math.min(dw, dh) / 10, 31);
-  cv.adaptiveThreshold(blur, adaptive, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, blockSize, 2);
+    const adaptive = new cv.Mat();
+    mats.push(adaptive);
+    const blockSize = ensureOdd(Math.min(dw, dh) / 10, 31);
+    cv.adaptiveThreshold(blur, adaptive, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, blockSize, 2);
 
-  const adaptiveInv = new cv.Mat();
-  cv.bitwise_not(adaptive, adaptiveInv);
+    const adaptiveInv = new cv.Mat();
+    mats.push(adaptiveInv);
+    cv.bitwise_not(adaptive, adaptiveInv);
 
-  const gradX = new cv.Mat();
-  const gradY = new cv.Mat();
-  const absX = new cv.Mat();
-  const absY = new cv.Mat();
-  cv.Sobel(blur, gradX, cv.CV_16S, 1, 0, 3);
-  cv.Sobel(blur, gradY, cv.CV_16S, 0, 1, 3);
-  cv.convertScaleAbs(gradX, absX);
-  cv.convertScaleAbs(gradY, absY);
-  const contrast = new cv.Mat();
-  cv.addWeighted(absX, 0.5, absY, 0.5, 0, contrast);
+    const gradX = new cv.Mat();
+    mats.push(gradX);
+    const gradY = new cv.Mat();
+    mats.push(gradY);
+    const absX = new cv.Mat();
+    mats.push(absX);
+    const absY = new cv.Mat();
+    mats.push(absY);
+    cv.Sobel(blur, gradX, cv.CV_16S, 1, 0, 3);
+    cv.Sobel(blur, gradY, cv.CV_16S, 0, 1, 3);
+    cv.convertScaleAbs(gradX, absX);
+    cv.convertScaleAbs(gradY, absY);
+    const contrast = new cv.Mat();
+    mats.push(contrast);
+    cv.addWeighted(absX, 0.5, absY, 0.5, 0, contrast);
 
-  const mean = new cv.Mat();
-  const std = new cv.Mat();
-  cv.meanStdDev(contrast, mean, std);
-  const stdValue = std.doubleAt ? std.doubleAt(0, 0) : std.data64F?.[0] || 0;
-  const weight = Math.min(Math.max(stdValue / 64, 0.25), 0.75);
+    const mean = new cv.Mat();
+    mats.push(mean);
+    const std = new cv.Mat();
+    mats.push(std);
+    cv.meanStdDev(contrast, mean, std);
+    const stdValue = std.doubleAt ? std.doubleAt(0, 0) : (std.data64F && std.data64F[0]) || 0;
+    const weight = Math.min(Math.max(stdValue / 64, 0.25), 0.75);
 
-  const fused = new cv.Mat();
-  cv.addWeighted(edges, weight, adaptiveInv, 1 - weight, 0, fused);
+    const fused = new cv.Mat();
+    mats.push(fused);
+    cv.addWeighted(edges, weight, adaptiveInv, 1 - weight, 0, fused);
 
-  if (state.mlProvider !== 'disabled') {
-    const mlMat = await runMLPrior(gray);
-    if (mlMat) {
-      cv.max(fused, mlMat, fused);
-      mlMat.delete();
+    if (state.mlProvider !== 'disabled') {
+      const mlMat = await runMLPrior(gray);
+      if (mlMat) {
+        cv.max(fused, mlMat, fused);
+        mlMat.delete();
+      }
     }
-  }
 
-  const contours = new cv.MatVector();
-  const hierarchy = new cv.Mat();
-  cv.findContours(fused, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    const contours = new cv.MatVector();
+    const hierarchy = new cv.Mat();
+    mats.push(hierarchy);
+    cv.findContours(fused, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
-  const candidates = [];
-  const temporalHint = state.prevQuad ? { lastQuad: state.prevQuad, maxMotion: Math.max(dw, dh) * 0.3 } : undefined;
+    const candidates = [];
+    const temporalHint = state.prevQuad ? { lastQuad: state.prevQuad, maxMotion: Math.max(dw, dh) * 0.3 } : undefined;
 
-  for (let i = 0; i < contours.size(); i += 1) {
-    const cnt = contours.get(i);
-    const peri = cv.arcLength(cnt, true);
-    const approx = new cv.Mat();
-    cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
-    if (approx.rows === 4) {
-      const area = Math.abs(cv.contourArea(approx));
-      if (area > 10) {
-        const ordered = orderQuad(matToPoints(approx));
-        if (quadSane(ordered)) {
-          const score = scoreQuad(ordered, area, dw, dh, {
-            receiptMode,
-            constants: SCORING_CONSTANTS,
-            temporalHint,
-          });
-          if (Number.isFinite(score) && score > -Infinity) {
-            candidates.push({ points: ordered, score, area });
-            if (candidates.length > TOP_N) {
-              candidates.sort((a, b) => b.score - a.score);
-              candidates.length = TOP_N;
+    try {
+      for (let i = 0; i < contours.size(); i += 1) {
+        const cnt = contours.get(i);
+        const peri = cv.arcLength(cnt, true);
+        const approx = new cv.Mat();
+        try {
+          cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
+          if (approx.rows === 4) {
+            const area = Math.abs(cv.contourArea(approx));
+            if (area > 10) {
+              const ordered = orderQuad(matToPoints(approx));
+              if (quadSane(ordered)) {
+                const score = scoreQuad(ordered, area, dw, dh, {
+                  receiptMode,
+                  constants: SCORING_CONSTANTS,
+                  temporalHint,
+                });
+                if (Number.isFinite(score) && score > -Infinity) {
+                  candidates.push({ points: ordered, score, area });
+                  if (candidates.length > TOP_N) {
+                    candidates.sort((a, b) => b.score - a.score);
+                    candidates.length = TOP_N;
+                  }
+                }
+              }
             }
           }
+        } finally {
+          approx.delete();
+          cnt.delete();
         }
       }
+    } finally {
+      contours.delete();
     }
-    approx.delete();
-    cnt.delete();
-  }
 
-  let best = null;
-  let bestScore = -Infinity;
-  if (candidates.length > 0) {
-    candidates.sort((a, b) => b.score - a.score);
-    const normalized = candidates.map((candidate) => ({ ...candidate, aggregate: candidate.score }));
-    for (const candidate of normalized) {
-      for (const frame of state.history) {
-        for (const prev of frame) {
-          const overlap = quadIoU(candidate.points, prev.points);
-          candidate.aggregate += overlap * 0.45;
+    let best = null;
+    let bestScore = -Infinity;
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => b.score - a.score);
+      const normalized = candidates.map((candidate) => ({ ...candidate, aggregate: candidate.score }));
+      for (const candidate of normalized) {
+        for (const frame of state.history) {
+          for (const prev of frame) {
+            const overlap = quadIoU(candidate.points, prev.points);
+            candidate.aggregate += overlap * 0.45;
+          }
+        }
+        if (candidate.aggregate > bestScore) {
+          bestScore = candidate.aggregate;
+          best = candidate;
         }
       }
-      if (candidate.aggregate > bestScore) {
-        bestScore = candidate.aggregate;
-        best = candidate;
-      }
-    }
-    state.history.push(candidates.map((c) => ({ points: c.points.map((p) => ({ ...p })), score: c.score })));
-    if (state.history.length > HISTORY_WINDOW) state.history.shift();
-  } else {
-    state.history.length = 0;
-  }
-
-  let smoothQuad = null;
-  if (best) {
-    const refined = refineCorners(gray, best.points, best.area);
-    best.points = refined;
-    if (state.prevQuad) {
-      smoothQuad = state.prevQuad.map((p, idx) => ({
-        x: p.x * (1 - SMOOTHING) + refined[idx].x * SMOOTHING,
-        y: p.y * (1 - SMOOTHING) + refined[idx].y * SMOOTHING,
-      }));
+      state.history.push(candidates.map((c) => ({ points: c.points.map((p) => ({ ...p })), score: c.score })));
+      if (state.history.length > HISTORY_WINDOW) state.history.shift();
     } else {
-      smoothQuad = refined.map((p) => ({ ...p }));
+      state.history.length = 0;
     }
-    state.prevQuad = smoothQuad.map((p) => ({ ...p }));
-  } else {
-    state.prevQuad = null;
-  }
 
-  if (state.canvasCtx) {
-    if (!state.previewCanvas || state.previewCanvas.width !== dw || state.previewCanvas.height !== dh) {
-      state.previewCanvas = new OffscreenCanvas(dw, dh);
-      state.previewCtx = state.previewCanvas.getContext('2d');
+    let smoothQuad = null;
+    if (best) {
+      const refined = refineCorners(gray, best.points, best.area);
+      best.points = refined;
+      if (state.prevQuad) {
+        smoothQuad = state.prevQuad.map((p, idx) => ({
+          x: p.x * (1 - SMOOTHING) + refined[idx].x * SMOOTHING,
+          y: p.y * (1 - SMOOTHING) + refined[idx].y * SMOOTHING,
+        }));
+      } else {
+        smoothQuad = refined.map((p) => ({ ...p }));
+      }
+      state.prevQuad = smoothQuad.map((p) => ({ ...p }));
+    } else {
+      state.prevQuad = null;
     }
-    const fusedRGBA = new cv.Mat();
-    cv.cvtColor(fused, fusedRGBA, cv.COLOR_GRAY2RGBA);
-    const imageDataPreview = new ImageData(new Uint8ClampedArray(fusedRGBA.data), dw, dh);
-    state.previewCtx.putImageData(imageDataPreview, 0, 0);
-    state.canvasCtx.clearRect(0, 0, canvasSize.width, canvasSize.height);
-    state.canvasCtx.drawImage(state.previewCanvas, 0, 0, canvasSize.width, canvasSize.height);
-    fusedRGBA.delete();
-  }
 
-  const scaleX = W / dw;
-  const scaleY = H / dh;
-
-  let bestQuadScaled = null;
-  let smoothQuadScaled = null;
-  if (best) {
-    bestQuadScaled = best.points.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
-    if (smoothQuad) {
-      smoothQuadScaled = smoothQuad.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
+    if (state.canvasCtx) {
+      if (!state.previewCanvas || state.previewCanvas.width !== dw || state.previewCanvas.height !== dh) {
+        state.previewCanvas = new OffscreenCanvas(dw, dh);
+        state.previewCtx = state.previewCanvas.getContext('2d');
+      }
+      const fusedRGBA = new cv.Mat();
+      try {
+        cv.cvtColor(fused, fusedRGBA, cv.COLOR_GRAY2RGBA);
+        const imageDataPreview = new ImageData(new Uint8ClampedArray(fusedRGBA.data), dw, dh);
+        state.previewCtx.putImageData(imageDataPreview, 0, 0);
+        state.canvasCtx.clearRect(0, 0, canvasSize.width, canvasSize.height);
+        state.canvasCtx.drawImage(state.previewCanvas, 0, 0, canvasSize.width, canvasSize.height);
+      } finally {
+        fusedRGBA.delete();
+      }
     }
+
+    const scaleX = W / dw;
+    const scaleY = H / dh;
+
+    let bestQuadScaled = null;
+    let smoothQuadScaled = null;
+    if (best) {
+      bestQuadScaled = best.points.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
+      if (smoothQuad) {
+        smoothQuadScaled = smoothQuad.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
+      }
+    }
+
+    const baseScore = best ? (Number.isFinite(best.aggregate) ? best.aggregate : best.score) : -Infinity;
+    const confidence = baseScore > -Infinity ? Math.min(1, Math.max(0, baseScore / (baseScore + 12))) : 0;
+    const showManualHint = confidence < 0.35;
+
+    return {
+      bestQuad: bestQuadScaled,
+      smoothQuad: smoothQuadScaled,
+      autoQuad: bestQuadScaled,
+      confidence,
+      detectionSize: { width: dw, height: dh },
+      showManualHint,
+    };
+  } finally {
+    // Clean up all Mat objects
+    mats.forEach(mat => {
+      try {
+        if (mat && typeof mat.delete === 'function') {
+          mat.delete();
+        }
+      } catch (err) {
+        console.warn('Failed to delete Mat object', err);
+      }
+    });
   }
-
-  src.delete();
-  small.delete();
-  gray.delete();
-  blur.delete();
-  edges.delete();
-  adaptive.delete();
-  adaptiveInv.delete();
-  gradX.delete();
-  gradY.delete();
-  absX.delete();
-  absY.delete();
-  contrast.delete();
-  kernel.delete();
-  mean.delete();
-  std.delete();
-  fused.delete();
-  contours.delete();
-  hierarchy.delete();
-
-  const baseScore = best ? (Number.isFinite(best.aggregate) ? best.aggregate : best.score) : -Infinity;
-  const confidence = baseScore > -Infinity ? Math.min(1, Math.max(0, baseScore / (baseScore + 12))) : 0;
-  const showManualHint = confidence < 0.35;
-
-  return {
-    bestQuad: bestQuadScaled,
-    smoothQuad: smoothQuadScaled,
-    autoQuad: bestQuadScaled,
-    confidence,
-    detectionSize: { width: dw, height: dh },
-    showManualHint,
-  };
 }
 
 function refineCorners(gray, pts, area) {

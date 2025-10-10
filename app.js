@@ -204,14 +204,26 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
             resolve();
             return;
           }
+          
+          // Set timeout for script loading
+          const timeout = setTimeout(() => {
+            reject(new Error(`Timeout loading ${variant.script}`));
+          }, 30000);
+          
           window.Module = {
             locateFile: (path) => path.endsWith('.wasm') ? `${variant.base}${path}` : `${variant.base}${path}`,
-            onRuntimeInitialized() { resolve(); },
+            onRuntimeInitialized() { 
+              clearTimeout(timeout);
+              resolve(); 
+            },
           };
           const script = document.createElement('script');
           script.src = `${variant.base}${variant.script}`;
           script.async = true;
-          script.onerror = () => reject(new Error(`Failed to load ${variant.script}`));
+          script.onerror = (err) => {
+            clearTimeout(timeout);
+            reject(new Error(`Failed to load ${variant.script}: ${err?.message || 'Network error'}`));
+          };
           document.head.appendChild(script);
         });
         state.hasSIMD = variant.label !== 'baseline';
@@ -219,10 +231,10 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
         if (typeof onReady === 'function') onReady();
         return;
       } catch (err) {
-        logEvent('opencv-variant-failed', { variant: variant.label, error: err?.message });
+        logEvent('opencv-variant-failed', { variant: variant.label, error: err?.message || String(err) });
       }
     }
-    throw new Error('Unable to load OpenCV.js');
+    throw new Error('Unable to load OpenCV.js - all variants failed');
   }
 
   function ensureDetectorWorker() {
@@ -651,6 +663,14 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     const params = new URLSearchParams(window.location.search);
     const fixtureName = params.get('fixture');
     if (!fixtureName) return null;
+    
+    // Validate fixture name to prevent path traversal
+    if (!/^[a-zA-Z0-9_.-]+\.(jpeg|jpg|png)$/i.test(fixtureName)) {
+      console.error('Invalid fixture name:', fixtureName);
+      flashStatus('Invalid fixture name');
+      return null;
+    }
+    
     const fixtureConfig = RECEIPT_FIXTURES[fixtureName] || { src: `tests/${fixtureName}` };
     const hasReferenceQuad = Boolean(fixtureConfig.normalizedQuad);
     if (!hasReferenceQuad) {
@@ -832,40 +852,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     });
   }
 
-  function handleOverlayPointerMove(event) {
-    if (!state.manualEnabled || state.manualDragIndex === -1 || !state.manualQuad) return;
-    const point = overlayPointFromEvent(event);
-    const width = els.overlay.width;
-    const height = els.overlay.height;
-    const clamped = {
-      x: Math.min(Math.max(point.x, 0), width),
-      y: Math.min(Math.max(point.y, 0), height),
-    };
-    state.manualQuad[state.manualDragIndex] = clamped;
-    const ordered = orderQuad(state.manualQuad);
-    if (quadSane(ordered)) {
-      const closestIndex = ordered.reduce((acc, pt, idx) => {
-        const d = Math.hypot(pt.x - clamped.x, pt.y - clamped.y);
-        if (d < acc.dist) return { idx, dist: d };
-        return acc;
-      }, { idx: state.manualDragIndex, dist: Infinity }).idx;
-      state.manualDragIndex = closestIndex;
-      state.manualQuad = ordered.map((p) => ({ ...p }));
-      state.bestQuad = state.manualQuad.map((p) => ({ ...p }));
-    }
-    drawDetectionOverlay(state.manualQuad);
-    setButtons(Boolean(state.stream));
-    event.preventDefault();
-  }
-
-  function handleOverlayPointerUp(event) {
-    if (state.manualDragIndex !== -1) {
-      els.overlay.releasePointerCapture(event.pointerId);
-    }
-    state.manualDragIndex = -1;
-    els.overlay.classList.remove('scan-overlay--dragging');
-  }
-
   function handleDetectionResult(payload) {
     const { bestQuad, confidence, autoQuad, detectionSize, showManualHint, smoothQuad } = payload;
     state.detectionConfidence = confidence ?? 0;
@@ -1018,22 +1004,28 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   }
 
   async function startCamera() {
-    stopCamera();
-    ensureDetectorWorker();
-    ensureProcessorWorker();
+    try {
+      stopCamera();
+      ensureDetectorWorker();
+      ensureProcessorWorker();
 
-    const constraints = {
-      audio: false,
-      video: {
-        facingMode: 'environment',
-        width: { ideal: VIDEO_W },
-        height: { ideal: VIDEO_H },
-      },
-    };
-    state.stream = await navigator.mediaDevices.getUserMedia(constraints);
-    els.video.srcObject = state.stream;
-    state.track = state.stream.getVideoTracks()[0];
-    await els.video.play();
+      // Check if mediaDevices is available
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('Camera API not available - use HTTPS or localhost');
+      }
+
+      const constraints = {
+        audio: false,
+        video: {
+          facingMode: 'environment',
+          width: { ideal: VIDEO_W },
+          height: { ideal: VIDEO_H },
+        },
+      };
+      state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+      els.video.srcObject = state.stream;
+      state.track = state.stream.getVideoTracks()[0];
+      await els.video.play();
 
     const vw = els.video.videoWidth || VIDEO_W;
     const vh = els.video.videoHeight || VIDEO_H;
@@ -1065,13 +1057,25 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     const caps = state.track?.getCapabilities?.() ?? {};
     els.btnTorch.disabled = !caps.torch;
 
-    logEvent('camera-started', { width: vw, height: vh });
-    state.detectionLastTs = 0;
-    state.detectionPending = false;
-    scheduleDetectionFrame();
+      logEvent('camera-started', { width: vw, height: vh });
+      state.detectionLastTs = 0;
+      state.detectionPending = false;
+      scheduleDetectionFrame();
+    } catch (err) {
+      console.error('Camera start failed:', err);
+      const errorMsg = err.name === 'NotAllowedError' 
+        ? 'Camera permission denied' 
+        : err.name === 'NotFoundError'
+        ? 'No camera found'
+        : err.message || 'Camera failed to start';
+      flashStatus(errorMsg);
+      logEvent('camera-start-error', { name: err.name, message: err.message });
+      throw err;
+    }
   }
 
   function stopCamera() {
+    stopDetectionLoop();
     if (state.detectionFrameHandle && 'cancelVideoFrameCallback' in els.video) {
       els.video.cancelVideoFrameCallback(state.detectionFrameHandle);
     }
@@ -1093,11 +1097,22 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     logEvent('camera-stopped');
   }
 
+  let animationFrameId = null;
+  
   function handleDetectionLoop() {
-    if (state.stream) {
+    if (state.stream && state.detectorWorker) {
       scheduleDetectionFrame();
+      animationFrameId = requestAnimationFrame(handleDetectionLoop);
+    } else {
+      animationFrameId = null;
     }
-    requestAnimationFrame(handleDetectionLoop);
+  }
+  
+  function stopDetectionLoop() {
+    if (animationFrameId !== null) {
+      cancelAnimationFrame(animationFrameId);
+      animationFrameId = null;
+    }
   }
 
   async function toggleTorch() {
@@ -1203,12 +1218,21 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
     const quality = fmt === 'png' ? 1 : 0.92;
     try {
+      // Check if result canvas has content
+      if (!els.result.width || !els.result.height) {
+        throw new Error('No image to download - capture a receipt first');
+      }
+      
       const blob = await new Promise((resolve, reject) => {
         els.result.toBlob((result) => {
-          if (result) resolve(result);
-          else reject(new Error('Canvas produced an empty blob'));
+          if (result && result.size > 0) {
+            resolve(result);
+          } else {
+            reject(new Error('Canvas produced an empty or invalid blob'));
+          }
         }, mime, quality);
       });
+      
       const filename = `receipt_${Date.now()}.${fmt === 'png' ? 'png' : 'jpg'}`;
       saveBlob(blob, filename);
       flashStatus('Download ready ✓');
@@ -1216,8 +1240,8 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       updateTestSnapshot();
     } catch (err) {
       console.error('download failed', err);
-      flashStatus('Download failed — retry');
-      logEvent('download-error', err);
+      flashStatus(`Download failed: ${err.message}`);
+      logEvent('download-error', { message: err?.message || String(err) });
       updateTestSnapshot();
     }
   }
