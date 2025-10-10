@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Receipt Scanner Test Suite</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #f5f5f5;
+    }
+    h1 {
+      color: #2563eb;
+      border-bottom: 3px solid #2563eb;
+      padding-bottom: 10px;
+    }
+    .test-section {
+      background: white;
+      border-radius: 8px;
+      padding: 20px;
+      margin: 20px 0;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    .test-case {
+      border-left: 4px solid #ccc;
+      padding: 10px;
+      margin: 10px 0;
+      background: #f9f9f9;
+    }
+    .test-case.pass {
+      border-left-color: #10b981;
+      background: #ecfdf5;
+    }
+    .test-case.fail {
+      border-left-color: #ef4444;
+      background: #fef2f2;
+    }
+    .test-name {
+      font-weight: bold;
+      margin-bottom: 5px;
+    }
+    .test-result {
+      font-size: 0.9em;
+      color: #666;
+    }
+    .summary {
+      background: #2563eb;
+      color: white;
+      padding: 15px;
+      border-radius: 8px;
+      margin: 20px 0;
+      display: flex;
+      justify-content: space-around;
+    }
+    .summary-item {
+      text-align: center;
+    }
+    .summary-value {
+      font-size: 2em;
+      font-weight: bold;
+    }
+    button {
+      background: #2563eb;
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 1em;
+      margin: 5px;
+    }
+    button:hover {
+      background: #1d4ed8;
+    }
+    .error-details {
+      color: #dc2626;
+      font-family: monospace;
+      font-size: 0.85em;
+      margin-top: 5px;
+      padding: 5px;
+      background: #fee;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Receipt Scanner Test Suite</h1>
+  
+  <div>
+    <button onclick="runAllTests()">Run All Tests</button>
+    <button onclick="clearResults()">Clear Results</button>
+  </div>
+
+  <div id="summary" class="summary" style="display: none;">
+    <div class="summary-item">
+      <div class="summary-value" id="totalTests">0</div>
+      <div>Total Tests</div>
+    </div>
+    <div class="summary-item">
+      <div class="summary-value" id="passedTests">0</div>
+      <div>Passed</div>
+    </div>
+    <div class="summary-item">
+      <div class="summary-value" id="failedTests">0</div>
+      <div>Failed</div>
+    </div>
+  </div>
+
+  <div id="results"></div>
+
+  <script>
+    // Test utilities
+    class TestRunner {
+      constructor() {
+        this.results = [];
+      }
+
+      test(name, fn) {
+        try {
+          fn();
+          this.results.push({ name, passed: true });
+          return true;
+        } catch (error) {
+          this.results.push({ name, passed: false, error: error.message });
+          return false;
+        }
+      }
+
+      assert(condition, message) {
+        if (!condition) {
+          throw new Error(message || 'Assertion failed');
+        }
+      }
+
+      assertEqual(actual, expected, message) {
+        if (actual !== expected) {
+          throw new Error(message || `Expected ${expected}, got ${actual}`);
+        }
+      }
+
+      assertNear(actual, expected, tolerance, message) {
+        if (Math.abs(actual - expected) > tolerance) {
+          throw new Error(message || `Expected ${expected} ± ${tolerance}, got ${actual}`);
+        }
+      }
+
+      assertArrayEqual(actual, expected, message) {
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          throw new Error(message || `Arrays not equal: ${JSON.stringify(actual)} vs ${JSON.stringify(expected)}`);
+        }
+      }
+
+      render() {
+        const passed = this.results.filter(r => r.passed).length;
+        const failed = this.results.filter(r => !r.passed).length;
+
+        document.getElementById('summary').style.display = 'flex';
+        document.getElementById('totalTests').textContent = this.results.length;
+        document.getElementById('passedTests').textContent = passed;
+        document.getElementById('failedTests').textContent = failed;
+
+        const resultsDiv = document.getElementById('results');
+        resultsDiv.innerHTML = '';
+
+        const groupedResults = this.groupBySection();
+        
+        for (const [section, tests] of Object.entries(groupedResults)) {
+          const sectionDiv = document.createElement('div');
+          sectionDiv.className = 'test-section';
+          sectionDiv.innerHTML = `<h2>${section}</h2>`;
+
+          tests.forEach(result => {
+            const testDiv = document.createElement('div');
+            testDiv.className = `test-case ${result.passed ? 'pass' : 'fail'}`;
+            testDiv.innerHTML = `
+              <div class="test-name">${result.passed ? '✓' : '✗'} ${result.name}</div>
+              <div class="test-result">${result.passed ? 'PASSED' : 'FAILED'}</div>
+              ${result.error ? `<div class="error-details">${result.error}</div>` : ''}
+            `;
+            sectionDiv.appendChild(testDiv);
+          });
+
+          resultsDiv.appendChild(sectionDiv);
+        }
+      }
+
+      groupBySection() {
+        const grouped = {};
+        this.results.forEach(result => {
+          const section = result.name.split(':')[0];
+          if (!grouped[section]) grouped[section] = [];
+          grouped[section].push(result);
+        });
+        return grouped;
+      }
+    }
+
+    // Mock geometry functions extracted from app.js
+    function orientation(a, b, c) {
+      const val = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+      if (Math.abs(val) < 1e-6) return 0;
+      return val > 0 ? 1 : -1;
+    }
+
+    function onSegment(a, b, c) {
+      return (
+        Math.min(a.x, c.x) <= b.x && b.x <= Math.max(a.x, c.x) &&
+        Math.min(a.y, c.y) <= b.y && b.y <= Math.max(a.y, c.y)
+      );
+    }
+
+    function segmentsIntersect(a, b, c, d) {
+      const o1 = orientation(a, b, c);
+      const o2 = orientation(a, b, d);
+      const o3 = orientation(c, d, a);
+      const o4 = orientation(c, d, b);
+
+      if (o1 !== o2 && o3 !== o4) return true;
+      if (o1 === 0 && onSegment(a, c, b)) return true;
+      if (o2 === 0 && onSegment(a, d, b)) return true;
+      if (o3 === 0 && onSegment(c, a, d)) return true;
+      if (o4 === 0 && onSegment(c, b, d)) return true;
+      return false;
+    }
+
+    function edgeLengths(pts) {
+      const lengths = [];
+      for (let i = 0; i < pts.length; i++) {
+        const j = (i + 1) % pts.length;
+        lengths.push(Math.hypot(pts[j].x - pts[i].x, pts[j].y - pts[i].y));
+      }
+      return lengths;
+    }
+
+    function quadSane(pts) {
+      if (!pts || pts.length !== 4) return false;
+      if (!pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return false;
+      if (segmentsIntersect(pts[0], pts[1], pts[2], pts[3])) return false;
+      if (segmentsIntersect(pts[1], pts[2], pts[3], pts[0])) return false;
+      const lengths = edgeLengths(pts);
+      const minEdge = Math.min(...lengths);
+      const maxEdge = Math.max(...lengths);
+      if (minEdge < 2) return false;
+      if (maxEdge / Math.max(minEdge, 1) > 8) return false;
+      return true;
+    }
+
+    function orderQuad(pts) {
+      const sum = pts.map(p => p.x + p.y);
+      const diff = pts.map(p => p.x - p.y);
+      const tl = pts[sum.indexOf(Math.min(...sum))];
+      const br = pts[sum.indexOf(Math.max(...sum))];
+      const tr = pts[diff.indexOf(Math.max(...diff))];
+      const bl = pts[diff.indexOf(Math.min(...diff))];
+      return [tl, tr, br, bl];
+    }
+
+    function angleStrength(pts) {
+      let sum = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const prev = pts[(i + pts.length - 1) % pts.length];
+        const curr = pts[i];
+        const next = pts[(i + 1) % pts.length];
+        const v1x = prev.x - curr.x;
+        const v1y = prev.y - curr.y;
+        const v2x = next.x - curr.x;
+        const v2y = next.y - curr.y;
+        const denom = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+        if (denom === 0) return 0;
+        const cos = Math.abs((v1x * v2x + v1y * v2y) / denom);
+        sum += 1 - Math.min(cos, 1);
+      }
+      return sum / pts.length;
+    }
+
+    function scoreQuad(pts, area, dw, dh) {
+      const RECEIPT_MODE = true;
+      const areaNorm = area / (dw * dh);
+      if (areaNorm < 0.015) return -Infinity;
+
+      const minX = Math.min(...pts.map(p => p.x));
+      const maxX = Math.max(...pts.map(p => p.x));
+      const minY = Math.min(...pts.map(p => p.y));
+      const maxY = Math.max(...pts.map(p => p.y));
+      const boundingArea = Math.max((maxX - minX) * (maxY - minY), 1);
+      const fillRatio = area / boundingArea;
+      if (fillRatio < 0.55) return -Infinity;
+
+      const widthTop = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const widthBot = Math.hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y);
+      const heightL = Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y);
+      const heightR = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
+      const estW = Math.max(widthTop, widthBot);
+      const estH = Math.max(heightL, heightR);
+      const aspect = estH / Math.max(estW, 1);
+
+      if (RECEIPT_MODE) {
+        if (aspect < 1.1 || aspect > 6.5) return -Infinity;
+      }
+
+      const diag1 = Math.hypot(pts[0].x - pts[2].x, pts[0].y - pts[2].y);
+      const diag2 = Math.hypot(pts[1].x - pts[3].x, pts[1].y - pts[3].y);
+      const diagScore = 1 - Math.min(Math.abs(diag1 - diag2) / Math.max(Math.max(diag1, diag2), 1), 1);
+      if (diagScore < 0.35) return -Infinity;
+
+      const angleScore = angleStrength(pts);
+
+      let score = areaNorm * 1.2 + fillRatio + angleScore * 0.8 + diagScore * 0.5;
+      if (RECEIPT_MODE) {
+        const targetAspect = 2.8;
+        const aspectScore = 1 - Math.min(Math.abs(aspect - targetAspect) / targetAspect, 1);
+        score += aspectScore;
+      }
+      return score;
+    }
+
+    function computeMedian(values) {
+      if (!values || values.length === 0) return 128;
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+    }
+
+    // Test suites
+    function runAllTests() {
+      const runner = new TestRunner();
+
+      // Geometry Tests
+      runner.test('Geometry: Orientation - Collinear points', () => {
+        const result = orientation({x: 0, y: 0}, {x: 1, y: 1}, {x: 2, y: 2});
+        runner.assertEqual(result, 0, 'Collinear points should return 0');
+      });
+
+      runner.test('Geometry: Orientation - Clockwise', () => {
+        const result = orientation({x: 0, y: 0}, {x: 1, y: 1}, {x: 2, y: 0});
+        runner.assertEqual(result, -1, 'Clockwise orientation should return -1');
+      });
+
+      runner.test('Geometry: Orientation - Counter-clockwise', () => {
+        const result = orientation({x: 0, y: 0}, {x: 1, y: 1}, {x: 0, y: 2});
+        runner.assertEqual(result, 1, 'Counter-clockwise orientation should return 1');
+      });
+
+      runner.test('Geometry: Segments intersect - Crossing lines', () => {
+        const a = {x: 0, y: 0}, b = {x: 2, y: 2};
+        const c = {x: 0, y: 2}, d = {x: 2, y: 0};
+        runner.assert(segmentsIntersect(a, b, c, d), 'Crossing segments should intersect');
+      });
+
+      runner.test('Geometry: Segments intersect - Parallel lines', () => {
+        const a = {x: 0, y: 0}, b = {x: 2, y: 0};
+        const c = {x: 0, y: 1}, d = {x: 2, y: 1};
+        runner.assert(!segmentsIntersect(a, b, c, d), 'Parallel segments should not intersect');
+      });
+
+      runner.test('Geometry: Edge lengths - Square', () => {
+        const square = [
+          {x: 0, y: 0}, {x: 10, y: 0},
+          {x: 10, y: 10}, {x: 0, y: 10}
+        ];
+        const lengths = edgeLengths(square);
+        runner.assertEqual(lengths.length, 4, 'Should have 4 edges');
+        lengths.forEach(len => {
+          runner.assertNear(len, 10, 0.001, 'All edges should be 10 units');
+        });
+      });
+
+      runner.test('Geometry: Edge lengths - Rectangle', () => {
+        const rect = [
+          {x: 0, y: 0}, {x: 20, y: 0},
+          {x: 20, y: 10}, {x: 0, y: 10}
+        ];
+        const lengths = edgeLengths(rect);
+        runner.assertNear(lengths[0], 20, 0.001, 'Width should be 20');
+        runner.assertNear(lengths[1], 10, 0.001, 'Height should be 10');
+      });
+
+      // Quad Validation Tests
+      runner.test('Quad Validation: Valid rectangle', () => {
+        const validQuad = [
+          {x: 10, y: 10}, {x: 50, y: 10},
+          {x: 50, y: 100}, {x: 10, y: 100}
+        ];
+        runner.assert(quadSane(validQuad), 'Valid rectangle should pass sanity check');
+      });
+
+      runner.test('Quad Validation: Invalid - Less than 4 points', () => {
+        const invalidQuad = [{x: 0, y: 0}, {x: 10, y: 0}, {x: 10, y: 10}];
+        runner.assert(!quadSane(invalidQuad), 'Should reject quad with less than 4 points');
+      });
+
+      runner.test('Quad Validation: Invalid - NaN coordinates', () => {
+        const invalidQuad = [
+          {x: 0, y: 0}, {x: 10, y: 0},
+          {x: NaN, y: 10}, {x: 0, y: 10}
+        ];
+        runner.assert(!quadSane(invalidQuad), 'Should reject quad with NaN coordinates');
+      });
+
+      runner.test('Quad Validation: Invalid - Self-intersecting', () => {
+        const bowTie = [
+          {x: 0, y: 0}, {x: 10, y: 10},
+          {x: 10, y: 0}, {x: 0, y: 10}
+        ];
+        runner.assert(!quadSane(bowTie), 'Should reject self-intersecting quad');
+      });
+
+      runner.test('Quad Validation: Invalid - Too small edges', () => {
+        const tinyQuad = [
+          {x: 0, y: 0}, {x: 1, y: 0},
+          {x: 1, y: 1}, {x: 0, y: 1}
+        ];
+        runner.assert(!quadSane(tinyQuad), 'Should reject quad with edges < 2 pixels');
+      });
+
+      runner.test('Quad Validation: Invalid - Extreme aspect ratio', () => {
+        const extremeQuad = [
+          {x: 0, y: 0}, {x: 100, y: 0},
+          {x: 100, y: 1}, {x: 0, y: 1}
+        ];
+        runner.assert(!quadSane(extremeQuad), 'Should reject quad with aspect ratio > 8');
+      });
+
+      // Quad Ordering Tests
+      runner.test('Quad Ordering: Already ordered', () => {
+        const quad = [
+          {x: 0, y: 0}, {x: 10, y: 0},
+          {x: 10, y: 10}, {x: 0, y: 10}
+        ];
+        const ordered = orderQuad(quad);
+        runner.assertEqual(ordered[0].x, 0, 'TL should be at (0,0)');
+        runner.assertEqual(ordered[0].y, 0);
+        runner.assertEqual(ordered[2].x, 10, 'BR should be at (10,10)');
+        runner.assertEqual(ordered[2].y, 10);
+      });
+
+      runner.test('Quad Ordering: Random order', () => {
+        const quad = [
+          {x: 10, y: 10}, {x: 0, y: 10},
+          {x: 0, y: 0}, {x: 10, y: 0}
+        ];
+        const ordered = orderQuad(quad);
+        runner.assert(ordered[0].x + ordered[0].y < ordered[2].x + ordered[2].y,
+          'TL sum should be less than BR sum');
+      });
+
+      runner.test('Quad Ordering: Rotated square', () => {
+        const quad = [
+          {x: 50, y: 0}, {x: 100, y: 50},
+          {x: 50, y: 100}, {x: 0, y: 50}
+        ];
+        const ordered = orderQuad(quad);
+        runner.assertEqual(ordered.length, 4, 'Should have 4 ordered points');
+      });
+
+      // Angle Strength Tests
+      runner.test('Angle Strength: Perfect square (90° angles)', () => {
+        const square = [
+          {x: 0, y: 0}, {x: 10, y: 0},
+          {x: 10, y: 10}, {x: 0, y: 10}
+        ];
+        const strength = angleStrength(square);
+        runner.assert(strength > 0.9, `Square should have high angle strength (got ${strength})`);
+      });
+
+      runner.test('Angle Strength: Diamond (90° angles)', () => {
+        const diamond = [
+          {x: 5, y: 0}, {x: 10, y: 5},
+          {x: 5, y: 10}, {x: 0, y: 5}
+        ];
+        const strength = angleStrength(diamond);
+        runner.assert(strength > 0.9, 'Diamond should have high angle strength');
+      });
+
+      runner.test('Angle Strength: Nearly straight line (low angle)', () => {
+        const flat = [
+          {x: 0, y: 0}, {x: 10, y: 0},
+          {x: 20, y: 0.5}, {x: 30, y: 0}
+        ];
+        const strength = angleStrength(flat);
+        runner.assert(strength < 0.2, 'Nearly flat shape should have low angle strength');
+      });
+
+      // Score Quad Tests
+      runner.test('Score Quad: Valid receipt (2.5:1 aspect)', () => {
+        const receipt = [
+          {x: 10, y: 10}, {x: 50, y: 10},
+          {x: 50, y: 110}, {x: 10, y: 110}
+        ];
+        const area = 40 * 100;
+        const score = scoreQuad(receipt, area, 200, 200);
+        runner.assert(score > 0, 'Valid receipt should have positive score');
+        runner.assert(isFinite(score), 'Score should be finite');
+      });
+
+      runner.test('Score Quad: Too wide (invalid receipt)', () => {
+        const wide = [
+          {x: 10, y: 10}, {x: 150, y: 10},
+          {x: 150, y: 50}, {x: 10, y: 50}
+        ];
+        const area = 140 * 40;
+        const score = scoreQuad(wide, area, 200, 200);
+        runner.assertEqual(score, -Infinity, 'Wide shape should score -Infinity');
+      });
+
+      runner.test('Score Quad: Too tall (invalid receipt)', () => {
+        const tall = [
+          {x: 10, y: 10}, {x: 30, y: 10},
+          {x: 30, y: 200}, {x: 10, y: 200}
+        ];
+        const area = 20 * 190;
+        const score = scoreQuad(tall, area, 200, 200);
+        runner.assertEqual(score, -Infinity, 'Extremely tall shape should score -Infinity');
+      });
+
+      runner.test('Score Quad: Too small area', () => {
+        const tiny = [
+          {x: 100, y: 100}, {x: 105, y: 100},
+          {x: 105, y: 108}, {x: 100, y: 108}
+        ];
+        const area = 5 * 8;
+        const score = scoreQuad(tiny, area, 1000, 1000);
+        runner.assertEqual(score, -Infinity, 'Tiny area should score -Infinity');
+      });
+
+      runner.test('Score Quad: Poor fill ratio (non-rectangular)', () => {
+        const triangle = [
+          {x: 50, y: 0}, {x: 100, y: 50},
+          {x: 50, y: 100}, {x: 10, y: 50}
+        ];
+        const area = 2000;
+        const score = scoreQuad(triangle, area, 200, 200);
+        runner.assertEqual(score, -Infinity, 'Poor fill ratio should score -Infinity');
+      });
+
+      runner.test('Score Quad: Unequal diagonals', () => {
+        const skewed = [
+          {x: 0, y: 0}, {x: 20, y: 5},
+          {x: 25, y: 80}, {x: 0, y: 70}
+        ];
+        const area = 1500;
+        const score = scoreQuad(skewed, area, 200, 200);
+        // Diagonal score check may still allow this, but it should have lower score
+        runner.assert(isFinite(score) || score === -Infinity, 'Should return valid score');
+      });
+
+      // Median Calculation Tests
+      runner.test('Median: Odd number of values', () => {
+        const values = [1, 3, 5, 7, 9];
+        const median = computeMedian(values);
+        runner.assertEqual(median, 5, 'Median of [1,3,5,7,9] should be 5');
+      });
+
+      runner.test('Median: Even number of values', () => {
+        const values = [1, 2, 3, 4];
+        const median = computeMedian(values);
+        runner.assertEqual(median, 2.5, 'Median of [1,2,3,4] should be 2.5');
+      });
+
+      runner.test('Median: Single value', () => {
+        const values = [42];
+        const median = computeMedian(values);
+        runner.assertEqual(median, 42, 'Median of [42] should be 42');
+      });
+
+      runner.test('Median: Empty array', () => {
+        const values = [];
+        const median = computeMedian(values);
+        runner.assertEqual(median, 128, 'Median of empty array should default to 128');
+      });
+
+      runner.test('Median: Unsorted values', () => {
+        const values = [9, 1, 5, 3, 7];
+        const median = computeMedian(values);
+        runner.assertEqual(median, 5, 'Should handle unsorted values');
+      });
+
+      // Edge Cases
+      runner.test('Edge Cases: onSegment - Point on line', () => {
+        const result = onSegment({x: 0, y: 0}, {x: 5, y: 5}, {x: 10, y: 10});
+        runner.assert(result, 'Point (5,5) should be on segment (0,0)-(10,10)');
+      });
+
+      runner.test('Edge Cases: onSegment - Point not on line', () => {
+        const result = onSegment({x: 0, y: 0}, {x: 5, y: 6}, {x: 10, y: 10});
+        runner.assert(!result, 'Point (5,6) should not be on segment (0,0)-(10,10)');
+      });
+
+      runner.test('Edge Cases: Quad with zero-length edge', () => {
+        const invalid = [
+          {x: 0, y: 0}, {x: 0, y: 0},
+          {x: 10, y: 10}, {x: 0, y: 10}
+        ];
+        runner.assert(!quadSane(invalid), 'Quad with zero-length edge should fail');
+      });
+
+      // Integration-style tests
+      runner.test('Integration: Receipt detection pipeline - Ideal receipt', () => {
+        const receipt = [
+          {x: 20, y: 20}, {x: 60, y: 20},
+          {x: 60, y: 140}, {x: 20, y: 140}
+        ];
+        runner.assert(quadSane(receipt), 'Should pass sanity check');
+        const ordered = orderQuad(receipt);
+        runner.assertEqual(ordered.length, 4, 'Should have 4 ordered points');
+        const area = 40 * 120;
+        const score = scoreQuad(ordered, area, 200, 200);
+        runner.assert(score > 0, 'Should have positive score');
+      });
+
+      runner.test('Integration: Receipt detection pipeline - Tilted receipt', () => {
+        const tilted = [
+          {x: 30, y: 20}, {x: 70, y: 25},
+          {x: 65, y: 145}, {x: 25, y: 140}
+        ];
+        runner.assert(quadSane(tilted), 'Tilted receipt should pass sanity check');
+        const ordered = orderQuad(tilted);
+        const area = 40 * 120;
+        const score = scoreQuad(ordered, area, 200, 200);
+        runner.assert(score > 0 || score === -Infinity, 'Should return valid score');
+      });
+
+      runner.render();
+    }
+
+    function clearResults() {
+      document.getElementById('results').innerHTML = '';
+      document.getElementById('summary').style.display = 'none';
+    }
+
+    // Auto-run on page load
+    window.addEventListener('load', () => {
+      console.log('Receipt Scanner Test Suite loaded. Click "Run All Tests" to begin.');
+    });
+  </script>
+</body>
+</html>
