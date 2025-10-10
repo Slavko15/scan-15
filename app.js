@@ -155,7 +155,74 @@ import {
       if (type === 'detection') {
         state.detectionPending = false;
       }
+    }
+    setButtons(Boolean(state.stream));
+    if (state.autoShowManual && !state.manualEnabled) {
+      els.adjustHint.hidden = false;
+      els.btnAdjust.classList.add('scan-btn--attention');
+    } else if (!state.manualEnabled) {
+      els.adjustHint.hidden = true;
+      els.btnAdjust.classList.remove('scan-btn--attention');
+    }
+    scheduleDetectionFrame();
+  }
+
+  function drawDetectionOverlay(quad) {
+    overlayCtx.clearRect(0, 0, els.overlay.width, els.overlay.height);
+    const hasViewSize = els.view.width > 0 && els.view.height > 0;
+    if (hasViewSize && els.video.readyState >= 2 && !els.video.paused && !els.video.ended) {
+      try {
+        viewCtx.drawImage(els.video, 0, 0, els.view.width, els.view.height);
+      } catch (err) {
+        viewCtx.clearRect(0, 0, els.view.width, els.view.height);
+      }
+    } else {
+      viewCtx.clearRect(0, 0, els.view.width, els.view.height);
+    }
+    if (!quad || quad.length !== 4) return;
+    const ctx = overlayCtx;
+    ctx.save();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = state.manualEnabled ? 'rgba(56, 189, 248, 0.9)' : 'rgba(255,221,0,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(quad[0].x, quad[0].y);
+    for (let i = 1; i < quad.length; i += 1) {
+      ctx.lineTo(quad[i].x, quad[i].y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    if (state.manualEnabled) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.font = '16px "Inter", sans-serif';
+      ctx.fillText('Manual crop', 12, 24);
+      drawHandles(quad);
+    } else {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+      ctx.font = '16px "Inter", sans-serif';
+      ctx.fillText(`Auto • ${(state.detectionConfidence * 100).toFixed(0)}%`, 12, 24);
+    }
+    ctx.restore();
+  }
+
+  function drawHandles(quad) {
+    const ctx = overlayCtx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    quad.forEach((pt, idx) => {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, HANDLE_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 14px "Inter", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(idx + 1), pt.x, pt.y);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
     });
+    ctx.restore();
   }
 
   function ensureProcessorWorker() {
@@ -240,6 +307,48 @@ import {
       console.error('Failed to create ImageBitmap for detection', err);
       state.detectionPending = false;
     });
+    if (closest !== -1 && minDist <= HANDLE_RADIUS * 1.6) {
+      state.manualDragIndex = closest;
+      els.overlay.setPointerCapture(event.pointerId);
+      els.overlay.classList.add('scan-overlay--dragging');
+      event.preventDefault();
+      event.stopPropagation();
+      if ('vibrate' in navigator) navigator.vibrate(10);
+    }
+  }
+
+  function handleOverlayPointerMove(event) {
+    if (!state.manualEnabled || state.manualDragIndex === -1 || !state.manualQuad) return;
+    const point = overlayPointFromEvent(event);
+    const width = els.overlay.width;
+    const height = els.overlay.height;
+    const clamped = {
+      x: Math.min(Math.max(point.x, 0), width),
+      y: Math.min(Math.max(point.y, 0), height),
+    };
+    state.manualQuad[state.manualDragIndex] = clamped;
+    const ordered = orderQuad(state.manualQuad);
+    if (quadSane(ordered)) {
+      const closestIndex = ordered.reduce((acc, pt, idx) => {
+        const d = Math.hypot(pt.x - clamped.x, pt.y - clamped.y);
+        if (d < acc.dist) return { idx, dist: d };
+        return acc;
+      }, { idx: state.manualDragIndex, dist: Infinity }).idx;
+      state.manualDragIndex = closestIndex;
+      state.manualQuad = ordered.map((p) => ({ ...p }));
+      state.bestQuad = state.manualQuad.map((p) => ({ ...p }));
+    }
+    drawDetectionOverlay(state.manualQuad);
+    setButtons(Boolean(state.stream));
+    event.preventDefault();
+  }
+
+  function handleOverlayPointerUp(event) {
+    if (state.manualDragIndex !== -1) {
+      els.overlay.releasePointerCapture(event.pointerId);
+    }
+    state.manualDragIndex = -1;
+    els.overlay.classList.remove('scan-overlay--dragging');
   }
 
   function handleDetectionResult(payload) {
