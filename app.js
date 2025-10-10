@@ -1,4 +1,31 @@
-  // Refs
+(() => {
+  // =========================
+  // Config
+  // =========================
+  const OPENCV_CDN = "https://docs.opencv.org/4.x/";
+
+  // Camera / loop
+  const VIDEO_W = 1920;
+  const VIDEO_H = 1080;
+  const PROCESS_EVERY_MS = 160;
+  const DOWNSCALE = 0.75;
+
+  // Receipt export profile
+  const RECEIPT_MODE = true;
+  const OUTPUT_WIDTH = 1240;
+  const MAX_OUTPUT_HEIGHT = 6000;
+  const PAD = 40;
+
+  // Smoothing & stability
+  const QUAD_SMOOTH = 0.35;      // EMA for corners
+  const STABLE_EPS = 3.0;        // px (on preview canvas) per corner
+  const STABLE_FRAMES = 10;      // frames needed to auto-capture
+  const MIN_SCORE_FOR_CAPTURE = 0.55; // only auto-capture if quad score high
+
+  // Aspect filter (receipt-ish)
+  const MIN_AR = 1.2;
+  const MAX_AR = 6.0;
+
   const els = {
     video: document.getElementById('video'),
     view: document.getElementById('view'),
@@ -457,3 +484,4 @@
   els.btnScan.addEventListener('click', ()=>{ if (!autoCapturing){ autoCapturing=true; captureAndCrop().finally(()=> autoCapturing=false); }});
   els.btnDownload.addEventListener('click', downloadResult);
 })();
+</script>
