@@ -74,6 +74,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   const PAD = 40;
   const TELEMETRY_PREFIX = '[scan]';
   const HANDLE_RADIUS = 24;
+  const DEBUG_DETECTION_TOASTS = true;
 
   const els = {
     video: document.getElementById('video'),
@@ -93,10 +94,15 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     preset: document.getElementById('preset'),
     toggleBW: document.getElementById('toggleBW'),
     adjustHint: document.getElementById('adjustHint'),
+    toastHost: document.getElementById('toastHost'),
   };
   const viewCtx = els.view.getContext('2d');
   const overlayCtx = els.overlay.getContext('2d');
   const resultCtx = els.result.getContext('2d');
+
+  const toastState = {
+    lastShown: new Map(),
+  };
 
   const state = {
     stream: null,
@@ -128,7 +134,65 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     captureCanvas: null,
     captureCtx: null,
     useImageDataForDetection: false,
+    lastDetectionSummary: null,
+    lastDetectionSummaryAt: 0,
   };
+
+  function showToast(message, options = {}) {
+    const {
+      id = null,
+      duration = 3600,
+      variant = 'info',
+      throttleMs = 0,
+      once = false,
+    } = options;
+    const host = els.toastHost;
+    if (!host) return;
+    const now = Date.now();
+    if (id) {
+      const prev = toastState.lastShown.get(id);
+      if (prev) {
+        if (prev.once) return;
+        if (throttleMs > 0 && now - prev.time < throttleMs) return;
+      }
+      toastState.lastShown.set(id, { time: now, once });
+    }
+    const toast = document.createElement('div');
+    toast.className = 'scan-toast';
+    if (variant && variant !== 'info') {
+      toast.classList.add(`scan-toast--${variant}`);
+    }
+    toast.setAttribute('role', 'status');
+    toast.textContent = message;
+    host.appendChild(toast);
+    requestAnimationFrame(() => {
+      toast.classList.add('scan-toast--visible');
+    });
+    setTimeout(() => {
+      toast.classList.remove('scan-toast--visible');
+      setTimeout(() => {
+        toast.remove();
+      }, 220);
+    }, duration);
+  }
+
+  function debugDetectionStep(step, message, options = {}) {
+    if (!DEBUG_DETECTION_TOASTS) return;
+    const {
+      id = null,
+      throttleMs = 2000,
+      duration = 3600,
+      variant = 'info',
+      once = false,
+    } = options;
+    showToast(`Detection: ${message}`, {
+      id: id || `detection-${step}`,
+      throttleMs,
+      duration,
+      variant,
+      once,
+    });
+  }
 
   function updateTestSnapshot() {
     if (!testHarness) return;
@@ -228,20 +292,36 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   function ensureDetectorWorker() {
     if (state.detectorWorker) return;
     state.detectorWorker = new Worker('detector.worker.js', { type: 'module' });
+    debugDetectionStep('worker-created', 'worker created', { once: true, throttleMs: 0 });
     state.detectorWorker.addEventListener('message', (event) => {
       const { type, data } = event.data || {};
       if (type === 'ready') {
         state.detectorReady = true;
         logEvent('detector-ready', data);
+        debugDetectionStep('worker-ready', `worker ready (${data?.variant?.label || 'unknown'})`, {
+          variant: 'success',
+          once: true,
+          throttleMs: 0,
+        });
       } else if (type === 'detection') {
+        debugDetectionStep('result-received', 'result received from worker', { throttleMs: 4000 });
         handleDetectionResult(data);
       } else if (type === 'log') {
         logEvent(`detector:${data.event}`, data.detail);
       } else if (type === 'error') {
         console.error('Detector error', data?.error);
+        debugDetectionStep('worker-error', data?.error ? `error: ${data.error}` : 'unknown worker error', {
+          variant: 'error',
+          throttleMs: 0,
+        });
         if (data?.recoverable && data?.reason === 'bitmap-processing-unsupported') {
           state.useImageDataForDetection = true;
           logEvent('detector-fallback', { reason: data.reason });
+          debugDetectionStep('worker-fallback', 'bitmap unsupported — switching to ImageData', {
+            variant: 'warning',
+            once: true,
+            throttleMs: 0,
+          });
           state.detectionPending = false;
           scheduleDetectionFrame();
           return;
@@ -395,6 +475,10 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       return state.captureCtx.getImageData(0, 0, state.captureCanvas.width, state.captureCanvas.height);
     } catch (err) {
       console.error('Failed to read frame for detection', err);
+      debugDetectionStep('capture-read-error', 'failed to read pixels for detection', {
+        variant: 'error',
+        throttleMs: 4000,
+      });
       return null;
     }
   }
@@ -680,6 +764,8 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       quad,
       fallback: hasReferenceQuad,
     };
+    state.lastDetectionSummary = null;
+    state.lastDetectionSummaryAt = 0;
     els.video.style.display = 'none';
     updateOverlaySize(state.fixture.width, state.fixture.height);
     els.binary.width = state.fixture.width;
@@ -777,11 +863,16 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   function captureFrameForDetection(mediaTime = 0) {
     if (!state.detectorWorker || state.detectionPending) return;
     state.detectionPending = true;
+    debugDetectionStep('capture-start', 'capturing frame for detection', { throttleMs: 4000 });
 
     const postImageData = () => {
       const frameData = captureFrameImageData();
       if (!frameData) {
         state.detectionPending = false;
+        debugDetectionStep('capture-no-frame', 'no frame data captured', {
+          variant: 'error',
+          throttleMs: 4000,
+        });
         return;
       }
       try {
@@ -798,18 +889,32 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
           },
           mediaTime,
         }, [frameData.data.buffer]);
+        debugDetectionStep('frame-posted-imagedata', 'ImageData sent to detector worker', {
+          throttleMs: 4000,
+        });
       } catch (err) {
         console.error('Failed to post ImageData for detection', err);
         state.detectionPending = false;
+        debugDetectionStep('frame-post-error', 'failed to send ImageData to detector', {
+          variant: 'error',
+          throttleMs: 0,
+        });
       }
     };
 
     if (state.useImageDataForDetection) {
+      debugDetectionStep('imagedata-path', 'using ImageData for detection', {
+        throttleMs: 0,
+        once: true,
+      });
       postImageData();
       return;
     }
 
     createImageBitmap(els.video).then((bitmap) => {
+      debugDetectionStep('bitmap-created', 'ImageBitmap captured from video', {
+        throttleMs: 6000,
+      });
       const width = bitmap.width;
       const height = bitmap.height;
       state.detectorWorker.postMessage({
@@ -825,9 +930,20 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
         },
         mediaTime,
       }, [bitmap]);
+      debugDetectionStep('frame-posted-bitmap', 'ImageBitmap sent to detector worker', {
+        throttleMs: 4000,
+      });
     }).catch((err) => {
       console.error('Failed to create ImageBitmap for detection', err);
       state.useImageDataForDetection = true;
+      debugDetectionStep('bitmap-failed', 'ImageBitmap capture failed — switching to ImageData', {
+        variant: 'warning',
+        throttleMs: 0,
+      });
+      debugDetectionStep('imagedata-path', 'using ImageData for detection', {
+        throttleMs: 0,
+        once: true,
+      });
       postImageData();
     });
   }
@@ -888,6 +1004,21 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     } else if (!state.manualEnabled) {
       els.adjustHint.hidden = true;
       els.btnAdjust.classList.remove('scan-btn--attention');
+    }
+    const hasQuad = Boolean(overlayQuad && overlayQuad.length === 4);
+    const confidencePct = Math.round((state.detectionConfidence || 0) * 100);
+    const summaryBucket = `${hasQuad ? 'quad' : 'none'}-${Math.round(confidencePct / 5) * 5}`;
+    const now = Date.now();
+    if (DEBUG_DETECTION_TOASTS && (summaryBucket !== state.lastDetectionSummary || (now - state.lastDetectionSummaryAt) > 8000)) {
+      debugDetectionStep('result-summary', hasQuad
+        ? `quadrilateral detected (${confidencePct}% confidence)`
+        : `no quadrilateral detected (${confidencePct}% confidence)`, {
+        id: `detection-summary-${summaryBucket}`,
+        throttleMs: 0,
+        variant: hasQuad ? 'success' : 'warning',
+      });
+      state.lastDetectionSummary = summaryBucket;
+      state.lastDetectionSummaryAt = now;
     }
     scheduleDetectionFrame();
   }
@@ -1021,6 +1152,8 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     stopCamera();
     ensureDetectorWorker();
     ensureProcessorWorker();
+    state.lastDetectionSummary = null;
+    state.lastDetectionSummaryAt = 0;
 
     const constraints = {
       audio: false,
@@ -1076,6 +1209,8 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       els.video.cancelVideoFrameCallback(state.detectionFrameHandle);
     }
     state.detectionFrameHandle = null;
+    state.lastDetectionSummary = null;
+    state.lastDetectionSummaryAt = 0;
     if (state.stream) {
       state.stream.getTracks().forEach((t) => t.stop());
       state.stream = null;
