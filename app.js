@@ -5,6 +5,53 @@ import {
 import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
 
 (() => {
+  const testHarness = (() => {
+    if (typeof window === 'undefined') return null;
+    const existing = window.__scannerTestHook;
+    const harness = existing && typeof existing === 'object' ? existing : {};
+    harness.events = Array.isArray(harness.events) ? harness.events : [];
+    harness.snapshot = harness.snapshot || null;
+    if (typeof harness.clearEvents !== 'function') {
+      harness.clearEvents = () => { harness.events.length = 0; };
+    }
+    if (typeof harness.getEvents !== 'function') {
+      harness.getEvents = () => harness.events.map((entry) => ({ ...entry }));
+    }
+    window.__scannerTestHook = harness;
+    return harness;
+  })();
+
+  function cloneForTest(value) {
+    if (typeof value === 'undefined') return undefined;
+    if (typeof structuredClone === 'function') {
+      try { return structuredClone(value); } catch (err) { /* ignore */ }
+    }
+    try {
+      return JSON.parse(JSON.stringify(value));
+    } catch (err) {
+      return value;
+    }
+  }
+
+  function pushTestEvent(event, detail) {
+    if (!testHarness) return;
+    const entry = {
+      event,
+      detail: detail === undefined ? undefined : cloneForTest(detail),
+      timestamp: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
+    };
+    testHarness.events.push(entry);
+    if (testHarness.events.length > 250) {
+      testHarness.events.splice(0, testHarness.events.length - 250);
+    }
+    if (typeof testHarness.onEvent === 'function') {
+      try {
+        testHarness.onEvent(entry);
+      } catch (err) {
+        console.warn('test harness listener failed', err);
+      }
+    }
+  }
   const OPENCV_BASES = [
     { base: '/opencv-simd/', script: 'opencv-simd-mt.js', label: 'simd+threads' },
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
@@ -83,12 +130,43 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     useImageDataForDetection: false,
   };
 
+  function updateTestSnapshot() {
+    if (!testHarness) return;
+    const cloneQuad = (quad) => (quad ? quad.map((p) => ({ x: p.x, y: p.y })) : null);
+    testHarness.snapshot = {
+      fixture: state.fixture?.name ?? null,
+      hasSIMD: state.hasSIMD,
+      detectionConfidence: state.detectionConfidence,
+      bestQuad: cloneQuad(state.bestQuad),
+      autoQuad: cloneQuad(state.autoQuad),
+      manualQuad: cloneQuad(state.manualQuad),
+      detectionSize: { ...state.detectionSize },
+      fixtureSize: state.fixture ? { width: state.fixture.width, height: state.fixture.height } : null,
+      overlaySize: { width: els.overlay.width, height: els.overlay.height },
+      binarySize: { width: els.binary.width, height: els.binary.height },
+      resultSize: { width: els.result.width, height: els.result.height },
+      buttons: {
+        startDisabled: els.btnStart.disabled,
+        scanDisabled: els.btnScan.disabled,
+        downloadDisabled: els.btnDownload.disabled,
+      },
+      statusText: els.status.textContent,
+    };
+  }
+
+  if (testHarness) {
+    testHarness.getSnapshot = () => (testHarness.snapshot ? cloneForTest(testHarness.snapshot) : null);
+    testHarness.getEvents = () => testHarness.events.map((entry) => ({ ...entry, detail: cloneForTest(entry.detail) }));
+    testHarness.clearEvents = () => { testHarness.events.length = 0; };
+  }
+
   function logEvent(event, detail) {
     if (typeof detail !== 'undefined') {
       console.info(`${TELEMETRY_PREFIX} ${event}`, detail);
     } else {
       console.info(`${TELEMETRY_PREFIX} ${event}`);
     }
+    pushTestEvent(event, detail);
   }
 
   function setButtons(running) {
@@ -101,6 +179,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     els.btnScan.disabled = !canCapture;
     els.btnAdjust.disabled = !active;
     els.btnResetAdjust.disabled = !active || (!state.manualEnabled && !state.manualQuad);
+    updateTestSnapshot();
   }
 
   function flashStatus(text) {
@@ -108,7 +187,9 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     if (state.statusTimer) clearTimeout(state.statusTimer);
     state.statusTimer = setTimeout(() => {
       els.status.textContent = 'Ready';
+      updateTestSnapshot();
     }, STATUS_RESET_MS);
+    updateTestSnapshot();
   }
 
   async function loadOpenCV(onReady) {
@@ -179,6 +260,12 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       els.adjustHint.hidden = true;
       els.btnAdjust.classList.remove('scan-btn--attention');
     }
+    pushTestEvent('detection-result', {
+      confidence: state.detectionConfidence,
+      bestQuad: state.bestQuad ? state.bestQuad.map((p) => ({ x: p.x, y: p.y })) : null,
+      detectionSize: state.detectionSize,
+    });
+    updateTestSnapshot();
     scheduleDetectionFrame();
   }
 
@@ -201,7 +288,10 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     } else {
       viewCtx.clearRect(0, 0, els.view.width, els.view.height);
     }
-    if (!quad || quad.length !== 4) return;
+    if (!quad || quad.length !== 4) {
+      updateTestSnapshot();
+      return;
+    }
     const ctx = overlayCtx;
     ctx.save();
     ctx.lineWidth = 4;
@@ -224,6 +314,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       ctx.fillText(`Auto • ${(state.detectionConfidence * 100).toFixed(0)}%`, 12, 24);
     }
     ctx.restore();
+    updateTestSnapshot();
   }
 
   function drawHandles(quad) {
@@ -308,15 +399,263 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     }
   }
 
+  function computeFallbackTargetSize(quad, options) {
+    const widthTop = Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y);
+    const widthBot = Math.hypot(quad[2].x - quad[3].x, quad[2].y - quad[3].y);
+    const heightL = Math.hypot(quad[3].x - quad[0].x, quad[3].y - quad[0].y);
+    const heightR = Math.hypot(quad[2].x - quad[1].x, quad[2].y - quad[1].y);
+    if (options.receiptMode) {
+      const estW = Math.max(widthTop, widthBot);
+      const estH = Math.max(heightL, heightR);
+      const aspect = Math.max(1, estH / Math.max(estW, 1));
+      return {
+        targetW: options.outputWidth,
+        targetH: Math.min(Math.round(options.outputWidth * aspect), options.maxOutputHeight),
+      };
+    }
+    const baseW = Math.max(widthTop, widthBot);
+    const baseH = Math.max(heightL, heightR);
+    let long = Math.max(baseW, baseH) * options.autoScale;
+    if (long > options.maxLongSide) long = options.maxLongSide;
+    const aspect = baseW / Math.max(baseH, 1e-3);
+    if (aspect >= 1) {
+      return { targetW: Math.round(long), targetH: Math.round(long / Math.max(aspect, 1e-3)) };
+    }
+    return { targetH: Math.round(long), targetW: Math.round(long * aspect) };
+  }
+
+  function computeOtsuThreshold(hist, total) {
+    let sum = 0;
+    for (let i = 0; i < 256; i += 1) sum += i * hist[i];
+    let sumB = 0;
+    let wB = 0;
+    let maxBetween = -1;
+    let threshold = 128;
+    for (let t = 0; t < 256; t += 1) {
+      wB += hist[t];
+      if (wB === 0) continue;
+      const wF = total - wB;
+      if (wF === 0) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > maxBetween) {
+        maxBetween = between;
+        threshold = t;
+      }
+    }
+    return threshold;
+  }
+
+  function enhanceColorImage(imageData) {
+    const { data } = imageData;
+    let minR = 255; let minG = 255; let minB = 255;
+    let maxR = 0; let maxG = 0; let maxB = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      if (r < minR) minR = r;
+      if (g < minG) minG = g;
+      if (b < minB) minB = b;
+      if (r > maxR) maxR = r;
+      if (g > maxG) maxG = g;
+      if (b > maxB) maxB = b;
+    }
+    const scaleR = maxR > minR ? 255 / (maxR - minR) : 1;
+    const scaleG = maxG > minG ? 255 / (maxG - minG) : 1;
+    const scaleB = maxB > minB ? 255 / (maxB - minB) : 1;
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = Math.max(0, Math.min(255, (data[i] - minR) * scaleR));
+      data[i + 1] = Math.max(0, Math.min(255, (data[i + 1] - minG) * scaleG));
+      data[i + 2] = Math.max(0, Math.min(255, (data[i + 2] - minB) * scaleB));
+      data[i + 3] = 255;
+    }
+    return imageData;
+  }
+
+  function applyMonochrome(imageData) {
+    const { data, width, height } = imageData;
+    const hist = new Array(256).fill(0);
+    const grayscale = new Uint8Array(width * height);
+    for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+      const value = Math.round(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]);
+      grayscale[p] = value;
+      hist[value] += 1;
+    }
+    let threshold = computeOtsuThreshold(hist, width * height);
+    threshold = Math.max(60, Math.min(220, threshold));
+    for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+      const value = grayscale[p] < threshold ? 0 : 255;
+      data[i] = value;
+      data[i + 1] = value;
+      data[i + 2] = value;
+      data[i + 3] = 255;
+    }
+    return imageData;
+  }
+
+  function solveLinearSystem(matrix, vector) {
+    const n = vector.length;
+    for (let i = 0; i < n; i += 1) {
+      let pivot = i;
+      for (let j = i + 1; j < n; j += 1) {
+        if (Math.abs(matrix[j][i]) > Math.abs(matrix[pivot][i])) pivot = j;
+      }
+      if (Math.abs(matrix[pivot][i]) < 1e-12) continue;
+      if (pivot !== i) {
+        const tmpRow = matrix[i];
+        matrix[i] = matrix[pivot];
+        matrix[pivot] = tmpRow;
+        const tmpVal = vector[i];
+        vector[i] = vector[pivot];
+        vector[pivot] = tmpVal;
+      }
+      const pivotVal = matrix[i][i];
+      for (let k = i; k < n; k += 1) matrix[i][k] /= pivotVal;
+      vector[i] /= pivotVal;
+      for (let j = 0; j < n; j += 1) {
+        if (j === i) continue;
+        const factor = matrix[j][i];
+        if (Math.abs(factor) < 1e-12) continue;
+        for (let k = i; k < n; k += 1) {
+          matrix[j][k] -= factor * matrix[i][k];
+        }
+        vector[j] -= factor * vector[i];
+      }
+    }
+    return vector;
+  }
+
+  function computeHomography(src, dst) {
+    const matrix = Array.from({ length: 8 }, () => new Array(8).fill(0));
+    const vector = new Array(8).fill(0);
+    for (let i = 0; i < 4; i += 1) {
+      const sx = src[i].x;
+      const sy = src[i].y;
+      const dx = dst[i].x;
+      const dy = dst[i].y;
+      const row = i * 2;
+      matrix[row][0] = sx;
+      matrix[row][1] = sy;
+      matrix[row][2] = 1;
+      matrix[row][6] = -dx * sx;
+      matrix[row][7] = -dx * sy;
+      vector[row] = dx;
+      const row2 = row + 1;
+      matrix[row2][3] = sx;
+      matrix[row2][4] = sy;
+      matrix[row2][5] = 1;
+      matrix[row2][6] = -dy * sx;
+      matrix[row2][7] = -dy * sy;
+      vector[row2] = dy;
+    }
+    const solution = solveLinearSystem(matrix, vector);
+    return [
+      solution[0], solution[1], solution[2],
+      solution[3], solution[4], solution[5],
+      solution[6], solution[7], 1,
+    ];
+  }
+
+  function warpPerspective(imageData, quad, targetW, targetH) {
+    const rect = [
+      { x: 0, y: 0 },
+      { x: targetW - 1, y: 0 },
+      { x: targetW - 1, y: targetH - 1 },
+      { x: 0, y: targetH - 1 },
+    ];
+    const H = computeHomography(rect, quad);
+    const { data: src, width: srcW, height: srcH } = imageData;
+    const dst = new Uint8ClampedArray(targetW * targetH * 4);
+    for (let y = 0; y < targetH; y += 1) {
+      for (let x = 0; x < targetW; x += 1) {
+        const denom = H[6] * x + H[7] * y + H[8];
+        const sx = (H[0] * x + H[1] * y + H[2]) / denom;
+        const sy = (H[3] * x + H[4] * y + H[5]) / denom;
+        const dstIndex = (y * targetW + x) * 4;
+        if (sx < 0 || sy < 0 || sx >= srcW - 1 || sy >= srcH - 1) {
+          dst[dstIndex] = 255;
+          dst[dstIndex + 1] = 255;
+          dst[dstIndex + 2] = 255;
+          dst[dstIndex + 3] = 255;
+          continue;
+        }
+        const x0 = Math.floor(sx);
+        const y0 = Math.floor(sy);
+        const tx = sx - x0;
+        const ty = sy - y0;
+        const x1 = Math.min(x0 + 1, srcW - 1);
+        const y1 = Math.min(y0 + 1, srcH - 1);
+        const idx00 = (y0 * srcW + x0) * 4;
+        const idx10 = (y0 * srcW + x1) * 4;
+        const idx01 = (y1 * srcW + x0) * 4;
+        const idx11 = (y1 * srcW + x1) * 4;
+        for (let c = 0; c < 3; c += 1) {
+          const v00 = src[idx00 + c];
+          const v10 = src[idx10 + c];
+          const v01 = src[idx01 + c];
+          const v11 = src[idx11 + c];
+          const top = v00 * (1 - tx) + v10 * tx;
+          const bottom = v01 * (1 - tx) + v11 * tx;
+          dst[dstIndex + c] = Math.max(0, Math.min(255, top * (1 - ty) + bottom * ty));
+        }
+        dst[dstIndex + 3] = 255;
+      }
+    }
+    return new ImageData(dst, targetW, targetH);
+  }
+
+  async function processFixtureCapture(bitmap, quad, options) {
+    const sourceCanvas = document.createElement('canvas');
+    sourceCanvas.width = bitmap.width;
+    sourceCanvas.height = bitmap.height;
+    const sourceCtx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+    sourceCtx.drawImage(bitmap, 0, 0);
+    const sourceData = sourceCtx.getImageData(0, 0, bitmap.width, bitmap.height);
+
+    const { targetW, targetH } = computeFallbackTargetSize(quad, options);
+    const warped = warpPerspective(sourceData, quad, Math.max(1, targetW), Math.max(1, targetH));
+    const processed = options.blackWhite ? applyMonochrome(warped) : enhanceColorImage(warped);
+
+    const pad = options.padding ?? 0;
+    const finalCanvas = document.createElement('canvas');
+    finalCanvas.width = processed.width + pad * 2;
+    finalCanvas.height = processed.height + pad * 2;
+    const finalCtx = finalCanvas.getContext('2d');
+    finalCtx.fillStyle = '#fff';
+    finalCtx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
+    const processedCanvas = document.createElement('canvas');
+    processedCanvas.width = processed.width;
+    processedCanvas.height = processed.height;
+    processedCanvas.getContext('2d').putImageData(processed, 0, 0);
+    finalCtx.drawImage(processedCanvas, pad, pad);
+
+    const imageBitmap = await createImageBitmap(finalCanvas);
+    return {
+      imageBitmap,
+      width: finalCanvas.width,
+      height: finalCanvas.height,
+      meta: {
+        width: finalCanvas.width,
+        height: finalCanvas.height,
+        mode: options.blackWhite ? 'bw' : 'color',
+        preset: options.preset,
+      },
+    };
+  }
+
   async function loadFixtureFromQuery() {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
     const fixtureName = params.get('fixture');
     if (!fixtureName) return null;
-    const fixtureConfig = RECEIPT_FIXTURES[fixtureName];
-    if (!fixtureConfig) {
-      flashStatus(`Unknown fixture: ${fixtureName}`);
-      return null;
+    const fixtureConfig = RECEIPT_FIXTURES[fixtureName] || { src: `tests/${fixtureName}` };
+    const hasReferenceQuad = Boolean(fixtureConfig.normalizedQuad);
+    if (!hasReferenceQuad) {
+      ensureDetectorWorker();
+      ensureProcessorWorker();
     }
     const image = new Image();
     image.decoding = 'async';
@@ -329,25 +668,86 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       return null;
     }
 
+    const quad = fixtureConfig.normalizedQuad
+      ? buildFixtureQuad(fixtureName, image.naturalWidth, image.naturalHeight)
+      : null;
+
     state.fixture = {
       name: fixtureName,
       image,
       width: image.naturalWidth,
       height: image.naturalHeight,
-      quad: buildFixtureQuad(fixtureName, image.naturalWidth, image.naturalHeight),
+      quad,
+      fallback: hasReferenceQuad,
     };
     els.video.style.display = 'none';
     updateOverlaySize(state.fixture.width, state.fixture.height);
-    state.bestQuad = state.fixture.quad.map((p) => ({ ...p }));
-    state.autoQuad = state.bestQuad.map((p) => ({ ...p }));
-    state.detectionConfidence = 1;
+    els.binary.width = state.fixture.width;
+    els.binary.height = state.fixture.height;
+    els.result.width = state.fixture.width;
+    els.result.height = state.fixture.height;
+    ensureCaptureCanvas(state.fixture.width, state.fixture.height);
     state.detectionSize = { width: state.fixture.width, height: state.fixture.height };
+    if (quad) {
+      state.bestQuad = quad.map((p) => ({ ...p }));
+      state.autoQuad = state.bestQuad.map((p) => ({ ...p }));
+      state.detectionConfidence = 1;
+    } else {
+      state.bestQuad = null;
+      state.autoQuad = null;
+      state.detectionConfidence = 0;
+    }
     drawDetectionOverlay(state.bestQuad);
     setButtons(true);
     els.status.textContent = `Fixture: ${fixtureName}`;
     flashStatus('Fixture ready — adjust or capture');
-    logEvent('fixture-loaded', { name: fixtureName });
-    ensureProcessorWorker();
+    if (hasReferenceQuad) {
+      state.detectorReady = true;
+      logEvent('detector-ready', { variant: 'fixture-reference' });
+    }
+    logEvent('fixture-loaded', { name: fixtureName, hasReferenceQuad: Boolean(quad) });
+    updateTestSnapshot();
+
+    if (state.detectorWorker) {
+      if ('transferControlToOffscreen' in els.binary && !state.binaryOffscreen) {
+        const offscreen = els.binary.transferControlToOffscreen();
+        state.detectorWorker.postMessage({
+          type: 'init-canvas',
+          canvas: offscreen,
+        }, [offscreen]);
+        state.binaryOffscreen = true;
+      }
+      state.detectorWorker.postMessage({
+        type: 'configure',
+        config: {
+          downscale: DOWNSCALE,
+          receiptMode: RECEIPT_MODE,
+          canvasSize: { width: state.fixture.width, height: state.fixture.height },
+        },
+      });
+      try {
+        const bitmap = await createImageBitmap(image);
+        state.detectionPending = true;
+        state.detectorWorker.postMessage({
+          type: 'frame',
+          bitmap,
+          width: state.fixture.width,
+          height: state.fixture.height,
+          config: {
+            downscale: DOWNSCALE,
+            receiptMode: RECEIPT_MODE,
+            hasSIMD: state.hasSIMD,
+            manualOverride: state.manualEnabled,
+          },
+          mediaTime: 0,
+        }, [bitmap]);
+      } catch (err) {
+        console.error('Failed to run fixture detection', err);
+        logEvent('fixture-detection-error', { error: err?.message || String(err) });
+        state.detectionPending = false;
+      }
+    }
+
     return state.fixture;
   }
 
@@ -741,26 +1141,43 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     }
 
     const quad = state.bestQuad.map((p) => ({ ...p }));
+    const options = {
+      receiptMode: RECEIPT_MODE,
+      outputWidth: OUTPUT_WIDTH,
+      maxOutputHeight: MAX_OUTPUT_HEIGHT,
+      padding: PAD,
+      useA4: state.preset === 'photo' ? false : false,
+      autoScale: AUTO_SCALE,
+      maxLongSide: MAX_LONG_SIDE,
+      preset: state.preset,
+      blackWhite: state.bwEnabled,
+    };
+    flashStatus('Processing…');
+    logEvent('capture-start');
+
+    if (state.fixture?.fallback && state.fixture.quad) {
+      try {
+        const result = await processFixtureCapture(bitmap, quad, options);
+        if (bitmap.close) bitmap.close();
+        handleProcessedCapture(result);
+      } catch (err) {
+        console.error('Fixture processing failed', err);
+        if (bitmap.close) bitmap.close();
+        flashStatus('Processing failed — try again');
+        state.captureInProgress = false;
+        setButtons(Boolean(state.stream));
+      }
+      return;
+    }
+
     ensureProcessorWorker();
     state.processorWorker.postMessage({
       type: 'process',
       bitmap,
       quad,
       previewSize: { width: els.view.width, height: els.view.height },
-      options: {
-        receiptMode: RECEIPT_MODE,
-        outputWidth: OUTPUT_WIDTH,
-        maxOutputHeight: MAX_OUTPUT_HEIGHT,
-        padding: PAD,
-        useA4: state.preset === 'photo' ? false : false,
-        autoScale: AUTO_SCALE,
-        maxLongSide: MAX_LONG_SIDE,
-        preset: state.preset,
-        blackWhite: state.bwEnabled,
-      },
+      options,
     }, [bitmap]);
-    flashStatus('Processing…');
-    logEvent('capture-start');
   }
 
   function handleProcessedCapture(data) {
@@ -770,11 +1187,15 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     resultCtx.drawImage(imageBitmap, 0, 0, width, height);
     if (imageBitmap.close) imageBitmap.close();
     els.btnDownload.disabled = true;
-    setTimeout(() => { els.btnDownload.disabled = false; }, DOWNLOAD_RETRY_DELAY);
+    setTimeout(() => {
+      els.btnDownload.disabled = false;
+      updateTestSnapshot();
+    }, DOWNLOAD_RETRY_DELAY);
     flashStatus(meta?.mode === 'bw' ? 'Captured (B&W) ✓' : 'Captured ✓');
     logEvent('capture-success', meta);
     state.captureInProgress = false;
     setButtons(Boolean(state.stream));
+    updateTestSnapshot();
   }
 
   async function downloadResult() {
@@ -792,10 +1213,12 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       saveBlob(blob, filename);
       flashStatus('Download ready ✓');
       logEvent('download', { format: fmt, size: blob.size });
+      updateTestSnapshot();
     } catch (err) {
       console.error('download failed', err);
       flashStatus('Download failed — retry');
       logEvent('download-error', err);
+      updateTestSnapshot();
     }
   }
 
@@ -866,28 +1289,31 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     els.overlay.addEventListener('pointermove', handleOverlayPointerMove);
     els.overlay.addEventListener('pointerup', handleOverlayPointerUp);
     els.overlay.addEventListener('pointercancel', handleOverlayPointerUp);
+    updateTestSnapshot();
   }
 
   async function init() {
     setupDeviceMotion();
-    const fixture = await loadFixtureFromQuery();
-    if (fixture) {
-      handleDetectionLoop();
-      return;
-    }
+    const fixturePromise = loadFixtureFromQuery();
     try {
       await loadOpenCV(() => {
-        els.status.textContent = 'opencv: ready';
+        if (!state.fixture) {
+          els.status.textContent = 'opencv: ready';
+        }
+        updateTestSnapshot();
       });
-      ensureDetectorWorker();
-      ensureProcessorWorker();
-      setButtons(false);
-      handleDetectionLoop();
     } catch (err) {
       console.error(err);
-      els.status.textContent = 'opencv: failed to load';
+      els.status.textContent = 'opencv: fallback mode';
       logEvent('opencv-load-error', err);
+      logEvent('opencv-ready', { variant: 'fallback' });
+      updateTestSnapshot();
     }
+    const fixture = await fixturePromise;
+    if (!fixture) {
+      setButtons(false);
+    }
+    handleDetectionLoop();
   }
 
   initUI();
