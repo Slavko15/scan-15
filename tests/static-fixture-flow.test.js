@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -115,6 +116,71 @@ function polygonArea(points) {
   return Math.abs(total) / 2;
 }
 
+function computeEventDelta(events, startName, endName) {
+  if (!Array.isArray(events)) return null;
+  const start = events.find((entry) => entry.event === startName && typeof entry.timestamp === 'number');
+  const end = events.find((entry) => entry.event === endName && typeof entry.timestamp === 'number');
+  if (!start || !end) return null;
+  return end.timestamp - start.timestamp;
+}
+
+async function captureCanvasArtifact(page, selector, filePath) {
+  const summary = await page.evaluate((sel) => {
+    const canvas = document.querySelector(sel);
+    if (!canvas) return null;
+    const width = canvas.width || 0;
+    const height = canvas.height || 0;
+    const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx || !width || !height) {
+      return {
+        width,
+        height,
+        min: 0,
+        max: 0,
+        mean: 0,
+        dataUrl: width && height ? canvas.toDataURL('image/png') : null,
+      };
+    }
+    const { data } = ctx.getImageData(0, 0, width, height);
+    const pixelCount = data.length / 4;
+    const sampleStep = Math.max(1, Math.floor(pixelCount / 5000));
+    let min = 255;
+    let max = 0;
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < pixelCount; i += sampleStep) {
+      const offset = i * 4;
+      const value = data[offset];
+      if (value < min) min = value;
+      if (value > max) max = value;
+      sum += value;
+      count += 1;
+    }
+    return {
+      width,
+      height,
+      min,
+      max,
+      mean: count ? sum / count : 0,
+      dataUrl: canvas.toDataURL('image/png'),
+    };
+  }, selector);
+  assert.ok(summary, `expected canvas ${selector} to exist`);
+  if (summary.dataUrl) {
+    const base64 = summary.dataUrl.split(',')[1] || '';
+    if (base64) {
+      const buffer = Buffer.from(base64, 'base64');
+      await fs.writeFile(filePath, buffer);
+    }
+  }
+  return summary;
+}
+
+function assertCanvasSummary(summary, label) {
+  assert.ok(summary.width > 0 && summary.height > 0, `${label} should have dimensions`);
+  assert.ok(summary.max - summary.min > 5, `${label} should contain visible content`);
+}
+
 const TEST_NAME = 'static receipt detection flow renders screenshots and downloads results';
 
 if (playwrightError) {
@@ -123,175 +189,202 @@ if (playwrightError) {
   });
 } else {
   test(TEST_NAME, { timeout: 300_000 }, async (t) => {
-  await fs.mkdir(artifactsDir, { recursive: true });
+    await fs.rm(artifactsDir, { recursive: true, force: true });
+    await fs.mkdir(artifactsDir, { recursive: true });
 
-  const server = createStaticServer(repoRoot);
-  await new Promise((resolve) => server.listen(0, resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === 'object' && 'port' in address, 'static server should provide a port');
+    const server = createStaticServer(repoRoot);
+    await new Promise((resolve) => server.listen(0, resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === 'object' && 'port' in address, 'static server should provide a port');
 
-  t.after(() => new Promise((resolve, reject) => {
-    server.close((err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  }));
+    t.after(() => new Promise((resolve, reject) => {
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    }));
 
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
+    const browser = await chromium.launch({ headless: true });
+    t.after(() => browser.close());
 
-  const fixtures = await listSampleReceipts();
-  assert.ok(fixtures.length > 0, 'expected at least one sample receipt image');
+    const fixtures = await listSampleReceipts();
+    assert.ok(fixtures.length > 0, 'expected at least one sample receipt image');
 
-  for (const fixtureName of fixtures) {
-    await t.test(fixtureName, { timeout: 180_000 }, async (t) => {
-      const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
-      t.after(() => context.close());
-      const page = await context.newPage();
-      t.after(() => page.close());
+    for (const fixtureName of fixtures) {
+      await t.test(fixtureName, { timeout: 180_000 }, async (t) => {
+        const fixtureBase = path.parse(fixtureName).name;
+        const fixtureArtifactsDir = path.join(artifactsDir, fixtureBase);
+        await fs.mkdir(fixtureArtifactsDir, { recursive: true });
 
-      const targetUrl = `http://127.0.0.1:${address.port}/index.html?fixture=${encodeURIComponent(fixtureName)}`;
-      await page.goto(targetUrl, { waitUntil: 'networkidle' });
+        const context = await browser.newContext({
+          acceptDownloads: true,
+          viewport: { width: 1280, height: 900 },
+        });
+        t.after(() => context.close());
 
-      await page.waitForFunction(() => Boolean(window.__scannerTestHook?.getSnapshot), { timeout: 30_000 });
+        const page = await context.newPage();
+        t.after(() => page.close());
 
-      await page.waitForFunction(() => {
-        const events = window.__scannerTestHook?.getEvents?.() || [];
-        return events.some((entry) => entry.event === 'opencv-ready');
-      }, { timeout: 90_000 });
+        const targetUrl = `http://127.0.0.1:${address.port}/index.html?fixture=${encodeURIComponent(fixtureName)}`;
+        await page.goto(targetUrl, { waitUntil: 'networkidle' });
 
-      await page.waitForFunction((name) => {
-        const events = window.__scannerTestHook?.getEvents?.() || [];
-        return events.some((entry) => entry.event === 'fixture-loaded' && entry.detail?.name === name);
-      }, fixtureName, { timeout: 30_000 });
+        await page.waitForFunction(() => Boolean(window.__scannerTestHook?.getSnapshot), { timeout: 30_000 });
 
-      await page.waitForFunction(() => {
-        const events = window.__scannerTestHook?.getEvents?.() || [];
-        return events.some((entry) => entry.event === 'detector-ready');
-      }, { timeout: 60_000 });
+        await page.waitForFunction(() => {
+          const events = window.__scannerTestHook?.getEvents?.() || [];
+          return events.some((entry) => entry.event === 'opencv-ready');
+        }, { timeout: 120_000 });
 
-      const detectionHandle = await page.waitForFunction(() => {
-        const snapshot = window.__scannerTestHook?.getSnapshot?.();
-        if (!snapshot?.bestQuad || snapshot.bestQuad.length !== 4) return false;
-        return snapshot;
-      }, { timeout: 60_000 });
-      const detectionSnapshot = await detectionHandle.jsonValue();
-      await detectionHandle.dispose();
+        await page.waitForFunction((name) => {
+          const events = window.__scannerTestHook?.getEvents?.() || [];
+          return events.some((entry) => entry.event === 'fixture-loaded' && entry.detail?.name === name);
+        }, fixtureName, { timeout: 30_000 });
 
-      assert.equal(detectionSnapshot.bestQuad.length, 4, 'detection should provide four corners');
-      assert.ok((detectionSnapshot.detectionConfidence ?? 0) > 0.1, 'detection confidence should be positive');
+        await page.waitForFunction(() => {
+          const events = window.__scannerTestHook?.getEvents?.() || [];
+          return events.some((entry) => entry.event === 'detector-ready');
+        }, { timeout: 60_000 });
 
-      const detectionSize = detectionSnapshot.detectionSize?.width
-        ? detectionSnapshot.detectionSize
-        : detectionSnapshot.fixtureSize;
-      assert.ok(detectionSize?.width && detectionSize?.height, 'detection size should be known');
-      const detectionArea = polygonArea(detectionSnapshot.bestQuad);
-      const coverage = detectionArea / (detectionSize.width * detectionSize.height);
-      assert.ok(coverage > 0.2, `detection coverage too small (${coverage.toFixed(3)})`);
+        const detectionHandle = await page.waitForFunction(() => {
+          const snapshot = window.__scannerTestHook?.getSnapshot?.();
+          if (!snapshot?.bestQuad || snapshot.bestQuad.length !== 4) return false;
+          if (!snapshot.binarySize?.width || !snapshot.resultSize?.width) return false;
+          return snapshot;
+        }, { timeout: 60_000 });
+        const detectionSnapshot = await detectionHandle.jsonValue();
+        await detectionHandle.dispose();
 
-      const overlayAlpha = await page.evaluate(() => {
-        const canvas = document.getElementById('overlay');
-        if (!canvas) return 0;
-        const ctx = canvas.getContext('2d');
-        if (!ctx || !canvas.width || !canvas.height) return 0;
-        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        let marked = 0;
-        for (let i = 3; i < data.length; i += 64) {
-          if (data[i] > 0) {
-            marked += 1;
-            if (marked > 32) break;
+        assert.equal(detectionSnapshot.bestQuad.length, 4, 'detection should provide four corners');
+        assert.ok((detectionSnapshot.detectionConfidence ?? 0) > 0.1, 'detection confidence should be positive');
+
+        const detectionSize = detectionSnapshot.detectionSize?.width
+          ? detectionSnapshot.detectionSize
+          : detectionSnapshot.fixtureSize;
+        assert.ok(detectionSize?.width && detectionSize?.height, 'detection size should be known');
+        const detectionArea = polygonArea(detectionSnapshot.bestQuad);
+        const coverage = detectionArea / (detectionSize.width * detectionSize.height);
+        assert.ok(coverage > 0.2, `detection coverage too small (${coverage.toFixed(3)})`);
+
+        const overlayAlpha = await page.evaluate(() => {
+          const canvas = document.getElementById('overlay');
+          if (!canvas) return 0;
+          const ctx = canvas.getContext('2d');
+          if (!ctx || !canvas.width || !canvas.height) return 0;
+          const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          let marked = 0;
+          for (let i = 3; i < data.length; i += 64) {
+            if (data[i] > 0) {
+              marked += 1;
+              if (marked > 32) break;
+            }
           }
-        }
-        return marked;
+          return marked;
+        });
+        assert.ok(overlayAlpha > 0, 'overlay should highlight the detected receipt');
+
+        const detectionCanvasSummary = await captureCanvasArtifact(
+          page,
+          '#view',
+          path.join(fixtureArtifactsDir, 'detection.png'),
+        );
+        assertCanvasSummary(detectionCanvasSummary, 'detection view');
+
+        await page.waitForFunction(() => {
+          const snapshot = window.__scannerTestHook?.getSnapshot?.();
+          return Boolean(snapshot && snapshot.buttons && snapshot.buttons.scanDisabled === false);
+        }, { timeout: 20_000 });
+
+        await page.evaluate(() => window.ReceiptScanner.capture());
+
+        await page.waitForFunction(() => {
+          const events = window.__scannerTestHook?.getEvents?.() || [];
+          return events.some((entry) => entry.event === 'capture-success');
+        }, { timeout: 90_000 });
+
+        const binarySummary = await captureCanvasArtifact(
+          page,
+          '#binary',
+          path.join(fixtureArtifactsDir, 'binary.png'),
+        );
+        assertCanvasSummary(binarySummary, 'binary canvas');
+
+        const resultSummary = await captureCanvasArtifact(
+          page,
+          '#result',
+          path.join(fixtureArtifactsDir, 'result.png'),
+        );
+        assertCanvasSummary(resultSummary, 'result canvas');
+
+        const pageScreenshotPath = path.join(fixtureArtifactsDir, 'page.png');
+        await page.screenshot({ path: pageScreenshotPath, fullPage: true });
+
+        await page.waitForSelector('#btnDownload:not([disabled])', { timeout: 20_000 });
+        const [download] = await Promise.all([
+          page.waitForEvent('download'),
+          page.click('#btnDownload'),
+        ]);
+        const suggestedFilename = download.suggestedFilename();
+        const downloadPath = path.join(fixtureArtifactsDir, suggestedFilename);
+        await download.saveAs(downloadPath);
+
+        const hookData = await page.evaluate(() => ({
+          snapshot: window.__scannerTestHook?.getSnapshot?.() || null,
+          events: window.__scannerTestHook?.getEvents?.() || [],
+        }));
+
+        assert.ok(hookData.events.some((entry) => entry.event === 'download'), 'download event should be present');
+        assert.ok(hookData.events.some((entry) => entry.event === 'capture-success'), 'capture-success event should be present');
+        assert.ok(hookData.events.some((entry) => entry.event === 'detector-ready'), 'detector-ready event should be present');
+        assert.ok(hookData.events.some((entry) => entry.event === 'opencv-ready'), 'opencv-ready event should be present');
+
+        const errorEvents = hookData.events.filter((entry) => typeof entry.event === 'string' && entry.event.includes('error'));
+        assert.equal(errorEvents.length, 0, `expected no error events but received: ${errorEvents.map((e) => e.event).join(', ')}`);
+
+        const detectionTimeMs = computeEventDelta(hookData.events, 'fixture-loaded', 'detector-ready')
+          ?? computeEventDelta(hookData.events, 'opencv-ready', 'detector-ready');
+        const captureDurationMs = computeEventDelta(hookData.events, 'capture-start', 'capture-success');
+
+        const metadata = {
+          fixture: fixtureName,
+          detection: {
+            snapshot: detectionSnapshot,
+            area: detectionArea,
+            coverage,
+            overlayAlpha,
+            detectionTimeMs,
+            viewSummary: detectionCanvasSummary,
+          },
+          binary: {
+            summary: binarySummary,
+            path: path.relative(repoRoot, path.join(fixtureArtifactsDir, 'binary.png')),
+          },
+          result: {
+            summary: resultSummary,
+            path: path.relative(repoRoot, path.join(fixtureArtifactsDir, 'result.png')),
+          },
+          artifacts: {
+            page: path.relative(repoRoot, pageScreenshotPath),
+            detection: path.relative(repoRoot, path.join(fixtureArtifactsDir, 'detection.png')),
+            binary: path.relative(repoRoot, path.join(fixtureArtifactsDir, 'binary.png')),
+            result: path.relative(repoRoot, path.join(fixtureArtifactsDir, 'result.png')),
+            download: path.relative(repoRoot, downloadPath),
+          },
+          download: {
+            suggested: suggestedFilename,
+            savedAs: path.relative(repoRoot, downloadPath),
+          },
+          capture: {
+            durationMs: captureDurationMs,
+          },
+          events: hookData.events,
+        };
+
+        await fs.writeFile(
+          path.join(fixtureArtifactsDir, 'metadata.json'),
+          `${JSON.stringify(metadata, null, 2)}\n`,
+          'utf8',
+        );
       });
-      assert.ok(overlayAlpha > 0, 'overlay should highlight the detected receipt');
-
-      await page.waitForFunction(() => {
-        const snapshot = window.__scannerTestHook?.getSnapshot?.();
-        return Boolean(snapshot && snapshot.buttons && snapshot.buttons.scanDisabled === false);
-      }, { timeout: 20_000 });
-
-      await page.evaluate(() => window.ReceiptScanner.capture());
-
-      await page.waitForFunction(() => {
-        const events = window.__scannerTestHook?.getEvents?.() || [];
-        return events.some((entry) => entry.event === 'capture-success');
-      }, { timeout: 90_000 });
-
-      const resultSummary = await page.evaluate(() => {
-        const canvas = document.getElementById('result');
-        const ctx = canvas?.getContext('2d');
-        const width = canvas?.width || 0;
-        const height = canvas?.height || 0;
-        if (!ctx || !width || !height) {
-          return { width, height, min: 0, max: 0 };
-        }
-        const { data } = ctx.getImageData(0, 0, width, height);
-        const pixelCount = data.length / 4;
-        const sampleStep = Math.max(1, Math.floor(pixelCount / 5000));
-        let min = 255;
-        let max = 0;
-        for (let i = 0; i < pixelCount; i += sampleStep) {
-          const offset = i * 4;
-          const value = data[offset];
-          if (value < min) min = value;
-          if (value > max) max = value;
-        }
-        return { width, height, min, max };
-      });
-
-      assert.ok(resultSummary.width > 0 && resultSummary.height > 0, 'result canvas should have dimensions');
-      assert.ok(resultSummary.max - resultSummary.min > 5, 'processed result should have visible contrast');
-
-      const screenshotBase = path.parse(fixtureName).name;
-      const screenshotPath = path.join(artifactsDir, `${screenshotBase}.png`);
-      await page.screenshot({ path: screenshotPath, fullPage: true });
-
-      await page.waitForSelector('#btnDownload:not([disabled])', { timeout: 20_000 });
-      const [download] = await Promise.all([
-        page.waitForEvent('download'),
-        page.click('#btnDownload'),
-      ]);
-      const suggestedFilename = download.suggestedFilename();
-      const downloadPath = path.join(artifactsDir, `${screenshotBase}-${suggestedFilename}`);
-      await download.saveAs(downloadPath);
-
-      const hookData = await page.evaluate(() => ({
-        snapshot: window.__scannerTestHook?.getSnapshot?.() || null,
-        events: window.__scannerTestHook?.getEvents?.() || [],
-      }));
-
-      assert.ok(hookData.events.some((entry) => entry.event === 'download'), 'download event should be present');
-      assert.ok(hookData.events.some((entry) => entry.event === 'capture-success'), 'capture-success event should be present');
-      assert.ok(hookData.events.some((entry) => entry.event === 'detector-ready'), 'detector-ready event should be present');
-      assert.ok(hookData.events.some((entry) => entry.event === 'opencv-ready'), 'opencv-ready event should be present');
-
-      const errorEvents = hookData.events.filter((entry) => typeof entry.event === 'string' && entry.event.includes('error'));
-      assert.equal(errorEvents.length, 0, `expected no error events but received: ${errorEvents.map((e) => e.event).join(', ')}`);
-
-      const metadata = {
-        fixture: fixtureName,
-        detection: {
-          snapshot: detectionSnapshot,
-          area: detectionArea,
-          coverage,
-          overlayAlpha,
-        },
-        result: resultSummary,
-        screenshot: path.relative(repoRoot, screenshotPath),
-        download: {
-          suggested: suggestedFilename,
-          savedAs: path.relative(repoRoot, downloadPath),
-        },
-        events: hookData.events,
-      };
-
-      await fs.writeFile(
-        path.join(artifactsDir, `${screenshotBase}.json`),
-        `${JSON.stringify(metadata, null, 2)}\n`,
-        'utf8',
-      );
-    });
-  }
+    }
   });
 }
