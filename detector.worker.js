@@ -26,6 +26,14 @@ function shouldSkipVariant(base) {
 }
 
 async function loadClassicScript(url) {
+  if (typeof importScripts === 'function') {
+    try {
+      importScripts(url);
+      return;
+    } catch (err) {
+      console.warn('importScripts failed, falling back to fetch', err);
+    }
+  }
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
