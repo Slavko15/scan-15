@@ -13,14 +13,110 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Determine package manager
+        id: pkg
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            echo "manager=pnpm" >> "$GITHUB_OUTPUT"
+            echo "cache=pnpm" >> "$GITHUB_OUTPUT"
+            echo "lockfile=pnpm-lock.yaml" >> "$GITHUB_OUTPUT"
+          elif [ -f yarn.lock ]; then
+            echo "manager=yarn" >> "$GITHUB_OUTPUT"
+            echo "cache=yarn" >> "$GITHUB_OUTPUT"
+            echo "lockfile=yarn.lock" >> "$GITHUB_OUTPUT"
+          elif [ -f package-lock.json ]; then
+            echo "manager=npm" >> "$GITHUB_OUTPUT"
+            echo "cache=npm" >> "$GITHUB_OUTPUT"
+            echo "lockfile=package-lock.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unable to determine package manager from lockfiles." >&2
+            exit 1
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
+          cache: ${{ steps.pkg.outputs.cache }}
+          cache-dependency-path: ${{ steps.pkg.outputs.lockfile }}
+
+      - name: Enable Corepack
+        if: ${{ steps.pkg.outputs.manager != 'npm' }}
+        run: corepack enable
+
+      - name: Configure npm authentication
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          requires_token=$(node <<'NODE'
+const fs = require('fs');
+let requiresToken = false;
+if (fs.existsSync('.npmrc')) {
+  const content = fs.readFileSync('.npmrc', 'utf8');
+  if (/_authToken|NPM_TOKEN/.test(content)) {
+    requiresToken = true;
+  }
+}
+if (fs.existsSync('package.json')) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    const registries = [];
+    if (pkg && pkg.publishConfig && typeof pkg.publishConfig.registry === 'string') {
+      registries.push(pkg.publishConfig.registry);
+    }
+    if (pkg && typeof pkg.registry === 'string') {
+      registries.push(pkg.registry);
+    }
+    const checkDeps = (deps) => {
+      if (!deps) return false;
+      return Object.values(deps).some(value => typeof value === 'string' && /npm\.pkg\.github\.com/.test(value));
+    };
+    if (checkDeps(pkg.dependencies) || checkDeps(pkg.devDependencies) || checkDeps(pkg.optionalDependencies)) {
+      registries.push('npm.pkg.github.com');
+    }
+    if (registries.length > 0) {
+      requiresToken = true;
+    }
+  } catch (error) {
+    console.warn('Could not parse package.json to detect private registries:', error);
+  }
+}
+process.stdout.write(requiresToken ? 'true' : 'false');
+NODE
+)
+          requires_token="${requires_token%$'\n'}"
+          echo "requires-token=$requires_token" >> "$GITHUB_OUTPUT"
+          if [ "$requires_token" = "true" ] && [ -z "$NPM_TOKEN" ]; then
+            echo "::error::NPM_TOKEN secret is required to install private packages. Please set it in the repository or organization secrets." >&2
+            exit 1
+          fi
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "::add-mask::$NPM_TOKEN"
+            {
+              echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"
+              echo "always-auth=true"
+            } >> ~/.npmrc
+          fi
 
       - name: Install dependencies
-        run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          case "${{ steps.pkg.outputs.manager }}" in
+            pnpm)
+              pnpm install --frozen-lockfile
+              ;;
+            yarn)
+              yarn install --frozen-lockfile
+              ;;
+            npm)
+              npm ci
+              ;;
+            *)
+              echo "Unsupported package manager: ${{ steps.pkg.outputs.manager }}" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Install Playwright browsers and dependencies
         run: npx playwright install --with-deps
