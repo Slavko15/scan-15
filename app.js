@@ -1,556 +1,441 @@
-(() => {
-  // =========================
-  // Config
-  // =========================
-  const OPENCV_CDN = "https://docs.opencv.org/4.x/"; // serves opencv.js + opencv.wasm
-  const VIDEO_W = 1920;               // request high-res preview
-  const VIDEO_H = 1080;
-  const PROCESS_EVERY_MS = 90;        // detection loop throttle
-  const DOWNSCALE = 0.75;             // detect on 75% size (speed vs accuracy)
-  const MIN_DOC_AREA_RATIO = 0.08;    // minimum area ratio vs detection canvas
-  const MIN_RECT_FILL_RATIO = 0.65;   // contour should almost fill its bounding rect
-  const DETECT_POLYGON_SIDES = 4;     // default to quadrilateral (document shape)
-  const MIN_DOC_BRIGHTNESS = 150;     // require bright interior (white-ish paper)
-  const USE_A4_OUTPUT = true;         // true = warp to fixed A4 size; false = auto from quad
-  const A4 = { w: 2480, h: 3508 };    // ~300 DPI A4
-  const AUTO_SCALE = 1.5;             // upscale factor if not using A4
-  const MAX_LONG_SIDE = 3508;         // clamp long side for auto mode
+import { DocumentPipeline, DEBUG_VIEWS } from "./pipeline.js";
+import { initControls, getDebugViewOptions } from "./controls.js";
 
-  // =========================
-  // UI (vanilla, embedded)
-  // =========================
-  const root = document.getElementById('scanner-root') || document.body;
-  root.innerHTML = `
-    <div class="scan-ui">
-      <div class="scan-bar">
-        <button id="btnStart" class="scan-btn">Start camera</button>
-        <button id="btnScan" class="scan-btn" disabled>Capture (High-Res)</button>
-        <button id="btnTorch" class="scan-btn" disabled>Toggle torch</button>
-        <select id="fmt" class="scan-select" title="Download format">
-          <option value="jpeg">JPEG (q=0.92)</option>
-          <option value="png">PNG</option>
-        </select>
-        <button id="btnDownload" class="scan-btn" disabled>Download</button>
-        <button id="btnStop" class="scan-btn" disabled>Stop</button>
-        <span id="status" class="scan-status">opencv: loading…</span>
-      </div>
+const OPENCV_CDN = "https://docs.opencv.org/4.x/";
+const TARGET_FPS = 30;
+const MIN_FRAME_INTERVAL = 1000 / TARGET_FPS;
+const OVERLAY_RECOVERY_FPS = 20;
+const DEBUG_RECOVERY_FPS = 18;
+const OVERLAY_DROP_FPS = 15;
+const DEBUG_DROP_FPS = 12;
 
-      <div class="scan-wrap">
-        <div class="scan-card">
-          <div class="scan-head">Camera (live)</div>
-          <div class="scan-body"><video id="video" playsinline muted></video></div>
-          <div class="scan-hint"><span class="scan-callout">Tip:</span> Fill the frame. Hold steady. Look for the yellow border.</div>
-        </div>
-        <div class="scan-card">
-          <div class="scan-head">Detection view</div>
-          <div class="scan-body">
-            <div class="detect-stage">
-              <canvas id="view"></canvas>
-              <svg
-                id="detectOverlay"
-                class="detect-overlay"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                <polygon id="detectPolygon" class="detect-shape" points=""></polygon>
-                <g class="detect-corners">
-                  <circle data-detect-point="0" r="1.8"></circle>
-                  <circle data-detect-point="1" r="1.8"></circle>
-                  <circle data-detect-point="2" r="1.8"></circle>
-                  <circle data-detect-point="3" r="1.8"></circle>
-                </g>
-              </svg>
-            </div>
-          </div>
-        </div>
-        <div class="scan-card">
-          <div class="scan-head">Binary edges</div>
-          <div class="scan-body"><canvas id="binary"></canvas></div>
-        </div>
-        <div class="scan-card">
-          <div class="scan-head">Result (high-res crop)</div>
-          <div class="scan-body"><canvas id="result"></canvas></div>
-        </div>
-      </div>
-    </div>
-  `;
+const videoEl = document.getElementById("camera");
+const overlayCanvas = document.getElementById("overlayCanvas");
+const overlayCtx = overlayCanvas.getContext("2d");
+const overlaySvg = document.getElementById("overlaySvg");
+const overlayContours = document.getElementById("overlayContours");
+const overlayCandidates = document.getElementById("overlayCandidates");
+const overlayBest = document.getElementById("overlayBestQuad");
+const runtimeStats = document.getElementById("runtimeStats");
+const frameInfo = document.getElementById("frameInfo");
+const constraintInfo = document.getElementById("constraintInfo");
+const stageTimesEl = document.getElementById("stageTimes");
+const debugSelectA = document.getElementById("debugViewA");
+const debugSelectB = document.getElementById("debugViewB");
+const debugCanvasA = document.getElementById("debugCanvasA");
+const debugCanvasB = document.getElementById("debugCanvasB");
+const exportFrameBtn = document.getElementById("exportFrameBtn");
+const torchToggleBtn = document.getElementById("torchToggle");
+const controlSheet = document.getElementById("controlSheet");
+const toggleSheetBtn = document.getElementById("toggleSheet");
+const controlsContainer = document.getElementById("controlsContainer");
+const presetRow = document.getElementById("presetRow");
+const resetBtn = document.getElementById("resetControls");
+const savePresetBtn = document.getElementById("savePreset");
+const loadPresetInput = document.getElementById("loadPreset");
+const exportSettingsBtn = document.getElementById("exportSettings");
 
-  const toastContainer = document.createElement('div');
-  toastContainer.id = 'toast-container';
-  toastContainer.className = 'toast-container';
-  document.body.appendChild(toastContainer);
+const pipeline = new DocumentPipeline();
+const exportCanvas = document.createElement("canvas");
 
-  function showToast(message, type = 'info') {
-    if (!toastContainer) return;
-    const toast = document.createElement('div');
-    toast.className = `toast-message ${type}`;
-    toast.textContent = message;
-    toastContainer.appendChild(toast);
-    if (toastContainer.children.length > 4) {
-      toastContainer.firstElementChild?.remove();
-    }
-    requestAnimationFrame(() => toast.classList.add('visible'));
-    setTimeout(() => {
-      toast.classList.remove('visible');
-      setTimeout(() => toast.remove(), 300);
-    }, 2500);
+let cvReady = false;
+let currentSettings = null;
+let controlApi = null;
+let cameraStream = null;
+let videoTrack = null;
+let torchEnabled = false;
+let lastFrameTime = 0;
+let frameCounter = 0;
+let lastStatsAt = performance.now();
+let fps = 0;
+let overlaysSuspended = false;
+let debugSuspended = false;
+let lastDiag = null;
+let lastTimes = null;
+let lastPreset = null;
+
+function ensureCanvasSize(canvas, width, height) {
+  if (canvas.width === width && canvas.height === height) return;
+  canvas.width = width;
+  canvas.height = height;
+}
+
+function loadOpenCV() {
+  if (window.cv && typeof cv.getBuildInformation === "function") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    window.Module = {
+      locateFile: (path) => (path.endsWith(".wasm") ? `${OPENCV_CDN}${path}` : path),
+      onRuntimeInitialized: resolve
+    };
+    const script = document.createElement("script");
+    script.src = `${OPENCV_CDN}opencv.js`;
+    script.async = true;
+    script.onerror = () => reject(new Error("Failed to load OpenCV.js"));
+    document.head.appendChild(script);
+  });
+}
+
+async function fetchPresets() {
+  try {
+    const response = await fetch("./presets.json", { cache: "no-cache" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch (err) {
+    console.warn("Unable to load presets", err);
+    return [];
+  }
+}
+
+function toggleSheet() {
+  const isOpen = controlSheet.getAttribute("data-open") === "true";
+  controlSheet.setAttribute("data-open", String(!isOpen));
+  if (toggleSheetBtn) {
+    toggleSheetBtn.setAttribute("aria-expanded", String(!isOpen));
+    toggleSheetBtn.textContent = !isOpen ? "▼" : "▲";
+  }
+}
+
+toggleSheetBtn?.addEventListener("click", toggleSheet);
+
+function populateDebugSelect(select) {
+  const options = getDebugViewOptions();
+  options.forEach((opt) => {
+    const option = document.createElement("option");
+    option.value = opt.value;
+    option.textContent = opt.label;
+    select.appendChild(option);
+  });
+}
+
+populateDebugSelect(debugSelectA);
+populateDebugSelect(debugSelectB);
+
+let debugViewA = DEBUG_VIEWS[0]?.key ?? "original";
+let debugViewB = DEBUG_VIEWS[7]?.key ?? "quad";
+
+debugSelectA.value = debugViewA;
+debugSelectB.value = debugViewB;
+
+debugSelectA.addEventListener("change", (event) => {
+  debugViewA = event.target.value;
+});
+
+debugSelectB.addEventListener("change", (event) => {
+  debugViewB = event.target.value;
+});
+
+function clearCanvas(canvas) {
+  const ctx = canvas.getContext("2d");
+  ctx?.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function pointsToSvg(points) {
+  return points
+    .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+    .join(" ");
+}
+
+function updateOverlay(result, videoWidth, videoHeight) {
+  if (!overlaySvg) return;
+  const { overlays } = result;
+  if (overlaysSuspended || !currentSettings) {
+    overlayContours.innerHTML = "";
+    overlayCandidates.innerHTML = "";
+    overlayBest.setAttribute("points", "");
+    return;
   }
 
-  function formatPercent(value) {
-    return `${(value * 100).toFixed(1)}%`;
+  if (currentSettings.overlays.showContours) {
+    const markup = overlays.contours
+      .map((contour) => `<polyline points="${pointsToSvg(contour)}"></polyline>`)
+      .join("");
+    overlayContours.innerHTML = markup;
+  } else {
+    overlayContours.innerHTML = "";
   }
 
-  function formatDetectionDiagnostics(diag) {
-    if (!diag) return '';
-    const parts = [];
-    if (diag.sawQuad === false) parts.push('✗ quad');
-    else if (diag.sawQuad) parts.push('✓ quad');
-    if (Number.isFinite(diag.areaRatio)) {
-      parts.push(`${diag.areaPass ? '✓' : '✗'} area ${formatPercent(diag.areaRatio)}/${formatPercent(MIN_DOC_AREA_RATIO)}`);
-    }
-    if (Number.isFinite(diag.fillRatio)) {
-      parts.push(`${diag.fillPass ? '✓' : '✗'} fill ${formatPercent(diag.fillRatio)}/${formatPercent(MIN_RECT_FILL_RATIO)}`);
-    }
-    if (Number.isFinite(diag.brightness)) {
-      parts.push(`${diag.brightnessPass ? '✓' : '✗'} bright ${Math.round(diag.brightness)}/${MIN_DOC_BRIGHTNESS}`);
-    }
-    return parts.filter(Boolean).join(', ');
+  if (currentSettings.overlays.showCandidates) {
+    const markup = overlays.candidates
+      .map((candidate) => {
+        const attrs = pointsToSvg(candidate.points);
+        const title = currentSettings.overlays.showDiagnostics && candidate.title ? `<title>${candidate.title}</title>` : "";
+        return `<polygon points="${attrs}">${title}</polygon>`;
+      })
+      .join("");
+    overlayCandidates.innerHTML = markup;
+  } else {
+    overlayCandidates.innerHTML = "";
   }
 
-  // Refs
-  const els = {
-    video: document.getElementById('video'),
-    view: document.getElementById('view'),
-    result: document.getElementById('result'),
-    binary: document.getElementById('binary'),
-    btnStart: document.getElementById('btnStart'),
-    btnTorch: document.getElementById('btnTorch'),
-    btnScan: document.getElementById('btnScan'),
-    btnDownload: document.getElementById('btnDownload'),
-    btnStop: document.getElementById('btnStop'),
-    status: document.getElementById('status'),
-    fmt: document.getElementById('fmt'),
-    detectOverlay: document.getElementById('detectOverlay'),
-    detectPolygon: document.getElementById('detectPolygon'),
-    detectPoints: Array.from(document.querySelectorAll('[data-detect-point]'))
-  };
-  const vCtx = els.view.getContext('2d', { willReadFrequently:true });
-  const bCtx = els.binary.getContext('2d', { willReadFrequently:true });
-  const rCtx = els.result.getContext('2d', { willReadFrequently:true });
-
-  // State
-  let stream = null, track = null, torchOn = false, timer = null;
-  let bestQuad = null, lastWarpOK = false;
-  let lastDetectDiagnostics = null;
-
-  function updateDetectionOverlay(points) {
-    const overlay = els.detectOverlay;
-    const polygon = els.detectPolygon;
-    const pointEls = els.detectPoints;
-    if (!overlay || !polygon || !pointEls?.length) return;
-
-    if (!points || points.length !== DETECT_POLYGON_SIDES) {
-      overlay.classList.remove('visible');
-      polygon.setAttribute('points', '');
-      pointEls.forEach(pt => {
-        pt.setAttribute('cx', '0');
-        pt.setAttribute('cy', '0');
-      });
-      return;
-    }
-
-    const W = els.view.width || els.view.offsetWidth || 1;
-    const H = els.view.height || els.view.offsetHeight || 1;
-    const coords = points
-      .map(({ x, y }) => `${((x / W) * 100).toFixed(2)},${((y / H) * 100).toFixed(2)}`)
-      .join(' ');
-    polygon.setAttribute('points', coords);
-    pointEls.forEach((pt, idx) => {
-      const target = points[idx] ?? points[0];
-      pt.setAttribute('cx', ((target.x / W) * 100).toFixed(2));
-      pt.setAttribute('cy', ((target.y / H) * 100).toFixed(2));
-    });
-    overlay.classList.add('visible');
+  if (currentSettings.overlays.showBestQuad && overlays.best?.length === 4) {
+    overlayBest.setAttribute("points", pointsToSvg(overlays.best));
+  } else {
+    overlayBest.setAttribute("points", "");
   }
+}
 
-  // =========================
-  // OpenCV loader
-  // =========================
-  function loadOpenCV() {
-    return new Promise((resolve, reject) => {
-      if (window.cv && cv.getBuildInformation) return resolve();
-      window.Module = {
-        locateFile: (path) => path.endsWith('.wasm') ? OPENCV_CDN + path : path,
-        onRuntimeInitialized() { resolve(); }
-      };
-      const s = document.createElement('script');
-      s.src = OPENCV_CDN + 'opencv.js';
-      s.async = true;
-      s.onerror = () => reject(new Error('Failed to load OpenCV.js'));
-      document.head.appendChild(s);
-    });
+function renderEdgesOverlay(edgesMat, videoWidth, videoHeight) {
+  if (!overlayCtx) return;
+  if (!currentSettings?.overlays.showEdges || overlaysSuspended || !edgesMat) {
+    overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    return;
   }
+  ensureCanvasSize(overlayCanvas, videoWidth, videoHeight);
+  const rgba = new cv.Mat();
+  cv.cvtColor(edgesMat, rgba, cv.COLOR_GRAY2RGBA, 0);
+  cv.imshow(overlayCanvas, rgba);
+  rgba.delete();
+}
 
-  // =========================
-  // Camera
-  // =========================
-  async function startCamera() {
-    stopCamera();
+function updateStageTimes(times) {
+  if (!stageTimesEl) return;
+  const entries = Object.entries(times || {});
+  stageTimesEl.innerHTML = entries
+    .map(([key, value]) => `<span>${key}: ${Number(value || 0).toFixed(1)}ms</span>`)
+    .join("");
+}
+
+function updateRuntimeStats() {
+  const status = [];
+  status.push(`FPS: ${fps}`);
+  if (overlaysSuspended) status.push("overlays paused");
+  if (debugSuspended) status.push("debug paused");
+  if (lastPreset) status.push(`preset: ${lastPreset.name}`);
+  runtimeStats.textContent = status.join(" · ");
+
+  if (lastDiag && currentSettings?.overlays.showDiagnostics) {
+    const rejectionSummary = lastDiag.rejections?.length ? `${lastDiag.rejections.length} rejects` : "no rejects";
+    runtimeStats.textContent += ` · ${rejectionSummary}`;
+  }
+}
+
+function updateFrameInfo(videoWidth, videoHeight) {
+  if (!frameInfo) return;
+  if (!videoWidth || !videoHeight) {
+    frameInfo.textContent = "";
+    return;
+  }
+  frameInfo.innerHTML = `<strong>${videoWidth}×${videoHeight}</strong>`;
+}
+
+function updateConstraintsInfo() {
+  if (!constraintInfo || !videoTrack) return;
+  const settings = videoTrack.getSettings?.() || {};
+  const facing = settings.facingMode || "unknown";
+  const capabilities = videoTrack.getCapabilities?.() || {};
+  const torchCap = capabilities.torch ? "torch" : "no torch";
+  constraintInfo.innerHTML = `Facing: <strong>${facing}</strong> · ${torchCap}`;
+  const hasTorch = Boolean(capabilities.torch);
+  torchToggleBtn.hidden = !hasTorch;
+}
+
+function updateTorchState(enabled) {
+  torchEnabled = enabled;
+  torchToggleBtn.textContent = enabled ? "Torch Off" : "Torch On";
+}
+
+torchToggleBtn?.addEventListener("click", async () => {
+  if (!videoTrack) return;
+  try {
+    await videoTrack.applyConstraints({ advanced: [{ torch: !torchEnabled }] });
+    updateTorchState(!torchEnabled);
+  } catch (err) {
+    console.warn("Torch toggle failed", err);
+  }
+});
+
+function cleanupStream() {
+  cameraStream?.getTracks().forEach((track) => track.stop());
+  cameraStream = null;
+  videoTrack = null;
+}
+
+async function startCamera() {
+  cleanupStream();
+  try {
     const constraints = {
       audio: false,
-      video: { facingMode: 'environment', width: { ideal: VIDEO_W }, height: { ideal: VIDEO_H } }
+      video: {
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        facingMode: { ideal: "environment" }
+      }
     };
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
-    els.video.srcObject = stream;
-    track = stream.getVideoTracks()[0];
-    await els.video.play();
-
-    const vw = els.video.videoWidth || VIDEO_W;
-    const vh = els.video.videoHeight || VIDEO_H;
-    [els.view, els.binary, els.result].forEach(c => { c.width = vw; c.height = vh; });
-
-    const caps = track?.getCapabilities?.() ?? {};
-    els.btnTorch.disabled = !caps.torch;
-
-    timer = setInterval(processFrame, PROCESS_EVERY_MS);
+    cameraStream = await navigator.mediaDevices.getUserMedia(constraints);
+    videoEl.srcObject = cameraStream;
+    videoTrack = cameraStream.getVideoTracks()[0];
+    updateConstraintsInfo();
+    updateTorchState(false);
+  } catch (err) {
+    console.error("Camera start failed", err);
   }
+}
 
-  function stopCamera() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; track = null; }
-    updateDetectionOverlay(null);
-    bestQuad = null;
-    lastWarpOK = false;
-    lastDetectDiagnostics = null;
-  }
+function updateExportCanvas(mat) {
+  if (!mat) return;
+  ensureCanvasSize(exportCanvas, mat.cols, mat.rows);
+  cv.imshow(exportCanvas, mat);
+}
 
-  async function toggleTorch() {
-    if (!track?.applyConstraints) {
-      showToast('Torch control unavailable on this device', 'error');
-      return;
-    }
-    torchOn = !torchOn;
-    try {
-      await track.applyConstraints({ advanced: [{ torch: torchOn }] });
-      showToast(`Torch ${torchOn ? 'enabled' : 'disabled'}`, 'info');
-    }
-    catch(e) {
-      torchOn = !torchOn;
-      console.warn('Torch not supported/failure:', e);
-      showToast('Failed to toggle torch', 'error');
-    }
-  }
-
-  // Optional: true sensor still (Chrome/Android)
-  async function captureFullSensorFrame() {
-    if (track && 'ImageCapture' in window) {
-      try {
-        const ic = new ImageCapture(track);
-        const blob = await ic.takePhoto();
-        const bmp = await createImageBitmap(blob);
-        const c = document.createElement('canvas');
-        c.width = bmp.width; c.height = bmp.height;
-        const ctx = c.getContext('2d', { willReadFrequently: true });
-        ctx.drawImage(bmp, 0, 0);
-        return ctx.getImageData(0, 0, c.width, c.height);
-      } catch { /* fallback to video frame */ }
-    }
-    // Fallback to current video frame (full preview res)
-    const W = els.video.videoWidth, H = els.video.videoHeight;
-    const c = document.createElement('canvas'); c.width = W; c.height = H;
-    c.getContext('2d', { willReadFrequently:true }).drawImage(els.video, 0, 0, W, H);
-    return c.getContext('2d').getImageData(0, 0, W, H);
-  }
-
-  // =========================
-  // Vision pipeline (detect small, warp big)
-  // =========================
-  function processFrame() {
-    if (!cv || !els.video.videoWidth) return;
-
-    const W = els.view.width, H = els.view.height;
-    vCtx.drawImage(els.video, 0, 0, W, H);
-
-    const dw = Math.max(160, Math.floor(W * DOWNSCALE));
-    const dh = Math.max(160, Math.floor(H * DOWNSCALE));
-
-    const src = new cv.Mat(H, W, cv.CV_8UC4);
-    const small = new cv.Mat(dh, dw, cv.CV_8UC4);
-    const gray = new cv.Mat();
-    const blur = new cv.Mat();
-    const edges = new cv.Mat();
-    const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3,3));
-    try {
-      const imgData = vCtx.getImageData(0, 0, W, H);
-      src.data.set(imgData.data);
-      cv.resize(src, small, new cv.Size(dw, dh), 0, 0, cv.INTER_AREA);
-      cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
-      cv.GaussianBlur(gray, blur, new cv.Size(5,5), 0);
-      cv.Canny(blur, edges, 75, 200, 3, false);
-      cv.dilate(edges, edges, kernel);
-
-      // Binary edges preview
-      const edgesRGBA = new cv.Mat();
-      cv.cvtColor(edges, edgesRGBA, cv.COLOR_GRAY2RGBA);
-      const bImg = new ImageData(new Uint8ClampedArray(edgesRGBA.data), dw, dh);
-      const off = document.createElement('canvas'); off.width = dw; off.height = dh;
-      off.getContext('2d').putImageData(bImg, 0, 0);
-      bCtx.clearRect(0,0,W,H); bCtx.drawImage(off, 0, 0, W, H);
-      edgesRGBA.delete();
-
-      // Find biggest 4-pt contour
-      const contours = new cv.MatVector(), hierarchy = new cv.Mat();
-      cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-      let best = null;
-      let bestArea = 0;
-      let bestDiagCandidate = null;
-      let sawQuad = false;
-      const debugMetrics = {
-        bestAreaRatio: 0,
-        bestFillRatio: 0,
-        areaPass: false,
-        fillPass: false
-      };
-      for (let i=0;i<contours.size();i++) {
-        const cnt = contours.get(i);
-        const peri = cv.arcLength(cnt, true);
-        const approx = new cv.Mat();
-        cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
-        let keepApprox = false;
-        if (approx.rows === DETECT_POLYGON_SIDES) {
-          sawQuad = true;
-          const area = cv.contourArea(approx);
-          const areaRatio = area / (dw * dh);
-          debugMetrics.bestAreaRatio = Math.max(debugMetrics.bestAreaRatio, areaRatio);
-          if (areaRatio >= MIN_DOC_AREA_RATIO) debugMetrics.areaPass = true;
-          const rect = cv.boundingRect(approx);
-          const rectArea = rect.width * rect.height;
-          const fillRatio = rectArea ? area / rectArea : 0;
-          debugMetrics.bestFillRatio = Math.max(debugMetrics.bestFillRatio, fillRatio);
-          if (fillRatio >= MIN_RECT_FILL_RATIO) debugMetrics.fillPass = true;
-          if (area > bestArea) {
-            if (best) best.delete();
-            best = approx;
-            bestArea = area;
-            keepApprox = true;
-            bestDiagCandidate = {
-              areaRatio,
-              fillRatio,
-              areaPass: areaRatio >= MIN_DOC_AREA_RATIO,
-              fillPass: fillRatio >= MIN_RECT_FILL_RATIO,
-              sawQuad: true
-            };
-          }
-        }
-        if (!keepApprox) approx.delete();
-        cnt.delete();
-      }
-      hierarchy.delete(); contours.delete();
-
-      if (best) {
-        lastDetectDiagnostics = bestDiagCandidate ?? {
-          areaRatio: debugMetrics.bestAreaRatio,
-          fillRatio: debugMetrics.bestFillRatio,
-          areaPass: true,
-          fillPass: true,
-          sawQuad: true
-        };
-      } else {
-        lastDetectDiagnostics = {
-          areaRatio: debugMetrics.bestAreaRatio,
-          fillRatio: debugMetrics.bestFillRatio,
-          areaPass: debugMetrics.areaPass,
-          fillPass: debugMetrics.fillPass,
-          sawQuad: sawQuad ? true : false
-        };
-      }
-
-      vCtx.lineWidth = 3; vCtx.strokeStyle = 'rgba(255,221,0,0.95)';
-      if (best) {
-        const scaleX = W/dw, scaleY = H/dh;
-        const pts = [];
-        for (let r=0;r<DETECT_POLYGON_SIDES;r++){ const x = best.intPtr(r,0)[0]*scaleX; const y = best.intPtr(r,0)[1]*scaleY; pts.push({x,y}); }
-        best.delete();
-        const ordered = orderQuad(pts);
-        bestQuad = ordered;
-        updateDetectionOverlay(ordered);
-
-        vCtx.beginPath();
-        vCtx.moveTo(ordered[0].x, ordered[0].y);
-        for (let i=1;i<DETECT_POLYGON_SIDES;i++) vCtx.lineTo(ordered[i].x, ordered[i].y);
-        vCtx.closePath(); vCtx.stroke();
-
-        lastWarpOK = true; // we have a valid quad for capture
-      } else {
-        bestQuad = null; lastWarpOK = false;
-        updateDetectionOverlay(null);
-      }
-
-      src.delete(); small.delete(); gray.delete(); blur.delete(); edges.delete(); kernel.delete();
-    } catch (e) {
-      try { src.delete(); small.delete(); gray.delete(); blur.delete(); edges.delete(); kernel.delete(); } catch {}
-      console.error(e);
-      updateDetectionOverlay(null);
-      bestQuad = null;
-      lastWarpOK = false;
-      lastDetectDiagnostics = null;
-    }
-  }
-
-  function orderQuad(pts) {
-    if (!Array.isArray(pts) || pts.length !== DETECT_POLYGON_SIDES) return pts;
-    const sum = pts.map(p=>p.x+p.y), diff = pts.map(p=>p.x-p.y);
-    const tl = pts[sum.indexOf(Math.min(...sum))];
-    const br = pts[sum.indexOf(Math.max(...sum))];
-    const tr = pts[diff.indexOf(Math.max(...diff))];
-    const bl = pts[diff.indexOf(Math.min(...diff))];
-    return [tl,tr,br,bl];
-  }
-
-  async function captureAndCrop() {
-    if (!bestQuad || bestQuad.length !== DETECT_POLYGON_SIDES) {
-      const baseMessage = 'No document detected — hold steady.';
-      flashStatus(baseMessage);
-      const debugDetails = formatDetectionDiagnostics(lastDetectDiagnostics);
-      showToast(debugDetails ? `${baseMessage} (${debugDetails})` : baseMessage, 'error');
-      return;
-    }
-
-    // 1) Capture the highest-res frame we can get (sensor still if possible)
-    const frame = await captureFullSensorFrame();
-    const W = frame.width, H = frame.height;
-
-    // 2) Scale detected quad (from preview view) to full-res frame
-    const scaleX = W / els.view.width;
-    const scaleY = H / els.view.height;
-    const quadHi = bestQuad.map(p => ({ x: p.x * scaleX, y: p.y * scaleY }));
-
-    // 3) Decide output size (A4 fixed or auto from quad)
-    let targetW, targetH;
-    if (USE_A4_OUTPUT) {
-      targetW = A4.w; targetH = A4.h;
-    } else {
-      const widthTop = Math.hypot(quadHi[1].x - quadHi[0].x, quadHi[1].y - quadHi[0].y);
-      const widthBottom = Math.hypot(quadHi[2].x - quadHi[3].x, quadHi[2].y - quadHi[3].y);
-      const heightLeft = Math.hypot(quadHi[3].x - quadHi[0].x, quadHi[3].y - quadHi[0].y);
-      const heightRight = Math.hypot(quadHi[2].x - quadHi[1].x, quadHi[2].y - quadHi[1].y);
-      const baseW = Math.max(widthTop, widthBottom);
-      const baseH = Math.max(heightLeft, heightRight);
-      let long = Math.max(baseW, baseH) * AUTO_SCALE;
-      if (long > MAX_LONG_SIDE) long = MAX_LONG_SIDE;
-      const aspect = baseW / baseH;
-      if (aspect >= 1) { targetW = Math.round(long); targetH = Math.round(long / aspect); }
-      else { targetH = Math.round(long); targetW = Math.round(long * aspect); }
-    }
-
-    // 4) Warp from full-res frame
-    const src = new cv.Mat(H, W, cv.CV_8UC4);
-    src.data.set(frame.data);
-
-    const srcPts = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
-      quadHi[0].x, quadHi[0].y,  quadHi[1].x, quadHi[1].y,
-      quadHi[2].x, quadHi[2].y,  quadHi[3].x, quadHi[3].y
-    ]));
-    const dstPts = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
-      0,0,  targetW-1,0,  targetW-1,targetH-1,  0,targetH-1
-    ]));
-
-    const M = cv.getPerspectiveTransform(srcPts, dstPts);
-    const srcRGB = new cv.Mat(), warped = new cv.Mat();
-    cv.cvtColor(src, srcRGB, cv.COLOR_RGBA2RGB);
-    cv.warpPerspective(srcRGB, warped, M, new cv.Size(targetW, targetH), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
-
-    // 5) Enhance (Y channel equalization)
-    const enhanced = enhanceY(warped);
-
-    // 6) Paint to result canvas at target size
-    els.result.width = targetW; els.result.height = targetH;
-    const outRGBA = new cv.Mat();
-    cv.cvtColor(enhanced, outRGBA, cv.COLOR_RGB2RGBA);
-    const img = new ImageData(new Uint8ClampedArray(outRGBA.data), targetW, targetH);
-    rCtx.putImageData(img, 0, 0);
-
-    outRGBA.delete(); enhanced.delete(); warped.delete(); srcRGB.delete();
-    M.delete(); srcPts.delete(); dstPts.delete(); src.delete();
-
-    els.btnDownload.disabled = true; // will enable after small timeout (iOS canvas quirk)
-    setTimeout(()=> els.btnDownload.disabled = false, 120);
-    flashStatus('Captured at high-res ✓');
-    showToast('Capture complete', 'success');
-  }
-
-  function enhanceY(srcRGB){
-    const ycrcb = new cv.Mat(), channels = new cv.MatVector(), merged = new cv.Mat();
-    const y = new cv.Mat(), cr = new cv.Mat(), cb = new cv.Mat();
-    try {
-      cv.cvtColor(srcRGB, ycrcb, cv.COLOR_RGB2YCrCb);
-      cv.split(ycrcb, channels);
-      y.create(srcRGB.rows, srcRGB.cols, cv.CV_8UC1);
-      cr.create(srcRGB.rows, srcRGB.cols, cv.CV_8UC1);
-      cb.create(srcRGB.rows, srcRGB.cols, cv.CV_8UC1);
-      y.data.set(channels.get(0).data);
-      cr.data.set(channels.get(1).data);
-      cb.data.set(channels.get(2).data);
-      cv.equalizeHist(y, y);
-      const outVec = new cv.MatVector(); outVec.push_back(y); outVec.push_back(cr); outVec.push_back(cb);
-      cv.merge(outVec, merged); outVec.delete();
-      const out = new cv.Mat(); cv.cvtColor(merged, out, cv.COLOR_YCrCb2RGB);
-      return out;
-    } finally { ycrcb.delete(); channels.delete(); merged.delete(); y.delete(); cr.delete(); cb.delete(); }
-  }
-
-  // =========================
-  // Download
-  // =========================
-  function downloadResult() {
-    const fmt = els.fmt.value; // 'jpeg' or 'png'
-    showToast(`Preparing ${fmt.toUpperCase()} download`, 'info');
-    if (fmt === 'png') {
-      els.result.toBlob((blob) => saveBlob(blob, `scan_${Date.now()}.png`), 'image/png', 1);
-    } else {
-      els.result.toBlob((blob) => saveBlob(blob, `scan_${Date.now()}.jpg`), 'image/jpeg', 0.92);
-    }
-  }
-  function saveBlob(blob, filename){
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
+exportFrameBtn?.addEventListener("click", () => {
+  if (!exportCanvas.width || !exportCanvas.height) return;
+  exportCanvas.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `scanner-frame-${Date.now()}.png`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(a.href);
-    showToast('Download started', 'success');
-  }
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    }, 0);
+  }, "image/png");
+});
 
-  // =========================
-  // Helpers & wiring
-  // =========================
-  function setButtons(running){
-    els.btnStart.disabled = running;
-    els.btnStop.disabled = !running;
-    els.btnScan.disabled = !running || !lastWarpOK;
-    // btnDownload toggled after capture
-  }
-  function flashStatus(text){ els.status.textContent = text; setTimeout(()=> els.status.textContent='Ready', 1200); }
-
-  (async function init(){
-    try { await loadOpenCV(); els.status.textContent = 'opencv: ready'; setButtons(false); showToast('OpenCV ready', 'success'); }
-    catch(e){ els.status.textContent = 'opencv: failed to load'; console.error(e); showToast('Failed to load OpenCV', 'error'); }
-  })();
-
-  els.btnStart.addEventListener('click', async ()=>{
-    try { await startCamera(); setButtons(true); els.status.textContent='Camera: on'; showToast('Camera started', 'success'); }
-    catch(e){ els.status.textContent='Camera: failed'; console.error(e); showToast('Camera failed to start', 'error'); }
+function disposeStageMats(stageMats) {
+  Object.values(stageMats).forEach((mat) => {
+    if (mat && typeof mat.delete === "function") mat.delete();
   });
-  els.btnStop.addEventListener('click', ()=>{ stopCamera(); setButtons(false); els.status.textContent='Camera: off'; showToast('Camera stopped', 'info'); });
-  els.btnTorch.addEventListener('click', toggleTorch);
-  els.btnScan.addEventListener('click', captureAndCrop);
-  els.btnDownload.addEventListener('click', downloadResult);
+}
 
-  // optional API for console
-  window.DocScannerHiRes = {
-    start: ()=>els.btnStart.click(),
-    stop: ()=>els.btnStop.click(),
-    capture: ()=>els.btnScan.click(),
-    torch: toggleTorch
-  };
-})();
+function renderDebugViews(stageMats) {
+  if (debugSuspended) {
+    clearCanvas(debugCanvasA);
+    clearCanvas(debugCanvasB);
+    return;
+  }
+
+  const entries = [
+    { canvas: debugCanvasA, key: debugViewA },
+    { canvas: debugCanvasB, key: debugViewB }
+  ];
+
+  entries.forEach(({ canvas, key }) => {
+    const mat = stageMats[key];
+    if (!mat) {
+      clearCanvas(canvas);
+      return;
+    }
+    ensureCanvasSize(canvas, mat.cols, mat.rows);
+    cv.imshow(canvas, mat);
+  });
+}
+
+function evaluatePerformance() {
+  const now = performance.now();
+  frameCounter += 1;
+  if (now - lastStatsAt >= 1000) {
+    fps = Math.round((frameCounter * 1000) / (now - lastStatsAt));
+    frameCounter = 0;
+    lastStatsAt = now;
+
+    const overlaysActive = currentSettings?.overlays && (
+      currentSettings.overlays.showEdges ||
+      currentSettings.overlays.showContours ||
+      currentSettings.overlays.showCandidates ||
+      currentSettings.overlays.showBestQuad
+    );
+
+    if (fps < OVERLAY_DROP_FPS && overlaysActive) {
+      overlaysSuspended = true;
+    } else if (fps >= OVERLAY_RECOVERY_FPS) {
+      overlaysSuspended = false;
+    }
+
+    if (fps < DEBUG_DROP_FPS) {
+      debugSuspended = true;
+    } else if (fps >= DEBUG_RECOVERY_FPS) {
+      debugSuspended = false;
+    }
+
+    updateRuntimeStats();
+  }
+}
+
+function processLoop() {
+  requestAnimationFrame(processLoop);
+  if (!cvReady || !currentSettings) return;
+  if (videoEl.readyState < 2) return;
+
+  const now = performance.now();
+  if (now - lastFrameTime < MIN_FRAME_INTERVAL) return;
+  lastFrameTime = now;
+
+  const videoWidth = videoEl.videoWidth;
+  const videoHeight = videoEl.videoHeight;
+  if (!videoWidth || !videoHeight) return;
+  ensureCanvasSize(overlayCanvas, videoWidth, videoHeight);
+  overlaySvg?.setAttribute("viewBox", `0 0 ${videoWidth} ${videoHeight}`);
+
+  try {
+    const result = pipeline.process(videoEl, currentSettings);
+    if (!result) return;
+    lastDiag = result.diag;
+    lastTimes = result.times;
+
+    renderEdgesOverlay(result.stageMats.edges, videoWidth, videoHeight);
+    updateOverlay(result, videoWidth, videoHeight);
+    renderDebugViews(result.stageMats);
+
+    updateExportCanvas(result.stageMats.enhanced || result.stageMats.quad || result.stageMats.original);
+    updateStageTimes(result.times);
+    updateFrameInfo(videoWidth, videoHeight);
+    evaluatePerformance();
+
+    disposeStageMats(result.stageMats);
+  } catch (err) {
+    console.error("Processing error", err);
+  }
+}
+
+async function init() {
+  const [presets] = await Promise.all([fetchPresets()]);
+
+  controlApi = initControls({
+    container: controlsContainer,
+    presetRow,
+    onChange: (settings) => {
+      currentSettings = settings;
+    },
+    onPresetSelected: (preset) => {
+      lastPreset = preset;
+      updateRuntimeStats();
+    },
+    presetDefinitions: presets,
+    loadInput: loadPresetInput,
+    onReset: () => {
+      lastPreset = { name: "Default" };
+      updateRuntimeStats();
+    }
+  });
+
+  lastPreset = presets[0] || { name: "Default" };
+  updateRuntimeStats();
+
+  resetBtn?.addEventListener("click", () => controlApi.reset());
+  savePresetBtn?.addEventListener("click", () => {
+    const name = window.prompt("Preset name", "Custom");
+    if (!name) return;
+    controlApi.savePreset(name);
+  });
+  exportSettingsBtn?.addEventListener("click", () => controlApi.exportSettings());
+
+  await loadOpenCV();
+  cvReady = true;
+  controlApi.setClaheAvailable(typeof cv.createCLAHE === "function");
+  await startCamera();
+  updateRuntimeStats();
+  processLoop();
+}
+
+window.addEventListener("beforeunload", cleanupStream);
+
+if (navigator.mediaDevices?.getUserMedia) {
+  init();
+} else {
+  runtimeStats.textContent = "getUserMedia not supported";
+}
