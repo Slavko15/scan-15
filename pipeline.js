@@ -82,7 +82,33 @@ function applyPaperEnhancement(mat) {
   cv.medianBlur(smoothed, denoised, 3);
   cv.equalizeHist(denoised, denoised);
 
-  cv.cvtColor(denoised, mat, cv.COLOR_GRAY2RGBA, 0);
+  const claheApplied = new cv.Mat();
+  let claheInstance = null;
+  if (typeof cv.createCLAHE === "function") {
+    claheInstance = cv.createCLAHE(2.0, new cv.Size(8, 8));
+    claheInstance.apply(denoised, claheApplied);
+  } else {
+    denoised.copyTo(claheApplied);
+  }
+
+  const binary = new cv.Mat();
+  cv.adaptiveThreshold(
+    claheApplied,
+    binary,
+    255,
+    cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+    cv.THRESH_BINARY,
+    31,
+    8
+  );
+  cv.bitwise_not(binary, binary);
+
+  const refined = new cv.Mat();
+  cv.medianBlur(binary, refined, 3);
+
+  cv.cvtColor(refined, mat, cv.COLOR_GRAY2RGBA, 0);
+
+  if (claheInstance) claheInstance.delete();
 
   gray.delete();
   grayFloat.delete();
@@ -91,6 +117,9 @@ function applyPaperEnhancement(mat) {
   normalized.delete();
   smoothed.delete();
   denoised.delete();
+  claheApplied.delete();
+  binary.delete();
+  refined.delete();
 }
 
 function drawContoursToMat(mat, contours, color) {
