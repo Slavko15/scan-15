@@ -264,6 +264,8 @@ export class DocumentPipeline {
       const frameArea = edges.rows * edges.cols;
       let largestArea = 0;
 
+      const requireQuad = settings.contours.onlyQuads !== false;
+
       for (let i = 0; i < contours.size(); i += 1) {
         const contour = contours.get(i);
         try {
@@ -287,17 +289,28 @@ export class DocumentPipeline {
           const epsilon = perimeter * (settings.contours.epsilon / 100);
           const approx = new cv.Mat();
           cv.approxPolyDP(contour, approx, epsilon, true);
-          if (approx.rows !== 4) {
-            diag.rejections.push({ reason: "sides", value: approx.rows });
-            approx.delete();
-            continue;
-          }
+          const approxPointCount = approx.rows;
 
           const approxPoints = [];
-          for (let r = 0; r < 4; r += 1) {
-            const x = approx.intPtr(r, 0)[0];
-            const y = approx.intPtr(r, 0)[1];
-            approxPoints.push({ x, y });
+          if (approxPointCount === 4) {
+            for (let r = 0; r < 4; r += 1) {
+              const x = approx.intPtr(r, 0)[0];
+              const y = approx.intPtr(r, 0)[1];
+              approxPoints.push({ x, y });
+            }
+          } else if (!requireQuad) {
+            const rotatedRect = cv.minAreaRect(contour);
+            const box = cv.Mat.zeros(4, 1, cv.CV_32FC2);
+            cv.boxPoints(rotatedRect, box);
+            for (let r = 0; r < 4; r += 1) {
+              const ptr = box.floatPtr(r, 0);
+              approxPoints.push({ x: ptr[0], y: ptr[1] });
+            }
+            box.delete();
+          } else {
+            diag.rejections.push({ reason: "sides", value: approxPointCount });
+            approx.delete();
+            continue;
           }
 
           const hull = new cv.Mat();
@@ -329,6 +342,8 @@ export class DocumentPipeline {
           const perspectiveScore = computePerspectiveScore(approx);
           approx.delete();
 
+          const normalizedPoints = sortPointsClockwise(approxPoints);
+
           const candidate = {
             area,
             areaRatio,
@@ -336,7 +351,7 @@ export class DocumentPipeline {
             rectangularity,
             perspectiveScore,
             isConvex,
-            points: approxPoints
+            points: normalizedPoints
           };
 
           const info = {
@@ -346,7 +361,7 @@ export class DocumentPipeline {
             convex: isConvex
           };
           overlays.candidates.push({
-            points: approxPoints,
+            points: normalizedPoints,
             info,
             title: buildTitle([
               `area: ${(areaRatio * 100).toFixed(1)}%`,

@@ -10,6 +10,13 @@
   --text: rgba(255, 255, 255, 0.94);
   --text-muted: rgba(255, 255, 255, 0.65);
   --shadow: 0 24px 48px rgba(0, 0, 0, 0.45);
+  --safe-area-bottom: 0px;
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  :root {
+    --safe-area-bottom: env(safe-area-inset-bottom);
+  }
 }
 
 * {
@@ -18,16 +25,17 @@
 
 body {
   margin: 0;
-  min-height: 100vh;
+  min-height: 100dvh;
   background: radial-gradient(circle at top, rgba(255, 255, 255, 0.04), transparent 55%),
     var(--bg);
   color: var(--text);
+  padding-bottom: var(--safe-area-bottom);
 }
 
 .app-shell {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .workspace {
@@ -36,7 +44,7 @@ body {
   flex-direction: column;
   gap: 1rem;
   padding: 1rem;
-  padding-bottom: 12rem; /* leave space for sheet on mobile */
+  padding-bottom: calc(12rem + var(--safe-area-bottom)); /* leave space for sheet on mobile */
 }
 
 .preview,
@@ -46,6 +54,7 @@ body {
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
   backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   padding: 1rem;
 }
 
@@ -156,6 +165,7 @@ select,
 input,
 button {
   font: inherit;
+  touch-action: manipulation;
 }
 
 .debug-view-select,
@@ -216,6 +226,7 @@ button {
   display: flex;
   flex-direction: column;
   color: var(--text);
+  padding-bottom: calc(0.75rem + var(--safe-area-bottom));
 }
 
 .control-sheet[data-open="true"] {
@@ -227,6 +238,7 @@ button {
   position: sticky;
   top: 0;
   backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   background: linear-gradient(180deg, rgba(20, 22, 30, 0.95), rgba(20, 22, 30, 0.75));
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -363,9 +375,67 @@ button {
   border-radius: 999px;
 }
 
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(1.5rem + var(--safe-area-bottom));
+  transform: translate(-50%, 120%);
+  background: rgba(15, 17, 24, 0.92);
+  color: var(--text);
+  padding: 0.65rem 1.2rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  max-width: min(90vw, 24rem);
+  text-align: center;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.3s ease, opacity 0.3s ease;
+  z-index: 1000;
+}
+
+.toast.visible {
+  transform: translate(-50%, 0%);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.toast:active {
+  transform: translate(-50%, 0%) scale(0.98);
+}
+
 .constraint-info strong,
 .frame-info strong {
   color: var(--accent-strong);
+}
+
+@media (max-width: 640px) {
+  .workspace {
+    gap: 0.75rem;
+    padding: 0.75rem;
+    padding-bottom: calc(11rem + var(--safe-area-bottom));
+  }
+
+  .preview,
+  .debug {
+    padding: 0.75rem;
+    border-radius: 16px;
+  }
+
+  .preview-header h1 {
+    font-size: 1.1rem;
+  }
+
+  .debug-canvases {
+    grid-template-columns: 1fr;
+  }
+
+  .action-btn,
+  .debug-view-select {
+    font-size: 0.95rem;
+  }
 }
 
 @media (min-width: 960px) {

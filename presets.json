@@ -36,7 +36,8 @@
         "aspectTolerance": 0.35,
         "rectangularity": 0.7,
         "perspectiveWeight": 0.45,
-        "choose": "score"
+        "choose": "score",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "clockwise",
@@ -103,7 +104,8 @@
         "aspectTolerance": 0.4,
         "rectangularity": 0.74,
         "perspectiveWeight": 0.35,
-        "choose": "score"
+        "choose": "score",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "clockwise",
@@ -170,7 +172,8 @@
         "aspectTolerance": 0.2,
         "rectangularity": 0.68,
         "perspectiveWeight": 0.55,
-        "choose": "score"
+        "choose": "score",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "clockwise",
@@ -237,7 +240,8 @@
         "aspectTolerance": 0.25,
         "rectangularity": 0.6,
         "perspectiveWeight": 0.6,
-        "choose": "score"
+        "choose": "score",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "clockwise",
@@ -304,7 +308,8 @@
         "aspectTolerance": 0.4,
         "rectangularity": 0.76,
         "perspectiveWeight": 0.5,
-        "choose": "score"
+        "choose": "score",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "clockwise",
@@ -371,7 +376,8 @@
         "aspectTolerance": 0.8,
         "rectangularity": 0.82,
         "perspectiveWeight": 0.2,
-        "choose": "largest"
+        "choose": "largest",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "clockwise",
@@ -438,7 +444,8 @@
         "aspectTolerance": 0.1,
         "rectangularity": 0.5,
         "perspectiveWeight": 0.7,
-        "choose": "score"
+        "choose": "score",
+        "onlyQuads": true
       },
       "quad": {
         "sort": "opencv",
@@ -461,6 +468,142 @@
       },
       "overlays": {
         "showEdges": true,
+        "showContours": true,
+        "showCandidates": true,
+        "showBestQuad": true,
+        "showDiagnostics": true
+      }
+    }
+  },
+  {
+    "name": "Receipt \u00b7 Dark Backdrop",
+    "settings": {
+      "preprocess": {
+        "blurType": "gaussian",
+        "kernelSize": 5,
+        "denoise": 45,
+        "brightness": 18,
+        "contrast": 1.25,
+        "gamma": 0.85,
+        "morphology": "open",
+        "morphKernel": 5,
+        "morphIterations": 1,
+        "gray": "cv"
+      },
+      "threshold": {
+        "mode": "adaptiveGaussian",
+        "adaptiveBlock": 19,
+        "adaptiveC": 10,
+        "manualThreshold": 135,
+        "invert": true
+      },
+      "edges": {
+        "cannyLow": 30,
+        "cannyHigh": 115,
+        "aperture": 3,
+        "dilateKernel": 5,
+        "dilateIterations": 2
+      },
+      "contours": {
+        "retrieval": "external",
+        "epsilon": 2.4,
+        "minArea": 0.0065,
+        "requireConvex": true,
+        "onlyQuads": true,
+        "aspectTolerance": 0.5,
+        "rectangularity": 0.78,
+        "perspectiveWeight": 0.4,
+        "choose": "score"
+      },
+      "quad": {
+        "sort": "clockwise",
+        "width": 1600,
+        "height": 2200,
+        "border": "replicate",
+        "autoScaleA4": true
+      },
+      "post": {
+        "sharpen": 0.55,
+        "contrastStretch": 1.4,
+        "unsharpRadius": 2,
+        "unsharpAmount": 1.1,
+        "unsharpThreshold": 3,
+        "useClahe": true,
+        "clahe": {
+          "clipLimit": 2.2,
+          "tileSize": 8
+        }
+      },
+      "overlays": {
+        "showEdges": true,
+        "showContours": true,
+        "showCandidates": true,
+        "showBestQuad": true,
+        "showDiagnostics": true
+      }
+    }
+  },
+  {
+    "name": "Receipt \u00b7 Light Surface",
+    "settings": {
+      "preprocess": {
+        "blurType": "gaussian",
+        "kernelSize": 3,
+        "denoise": 35,
+        "brightness": -12,
+        "contrast": 1.15,
+        "gamma": 1.05,
+        "morphology": "close",
+        "morphKernel": 3,
+        "morphIterations": 1,
+        "gray": "cv"
+      },
+      "threshold": {
+        "mode": "adaptiveMean",
+        "adaptiveBlock": 21,
+        "adaptiveC": -4,
+        "manualThreshold": 165,
+        "invert": false
+      },
+      "edges": {
+        "cannyLow": 45,
+        "cannyHigh": 150,
+        "aperture": 3,
+        "dilateKernel": 3,
+        "dilateIterations": 1
+      },
+      "contours": {
+        "retrieval": "external",
+        "epsilon": 2.8,
+        "minArea": 0.0075,
+        "requireConvex": true,
+        "onlyQuads": true,
+        "aspectTolerance": 0.6,
+        "rectangularity": 0.8,
+        "perspectiveWeight": 0.35,
+        "choose": "score"
+      },
+      "quad": {
+        "sort": "clockwise",
+        "width": 1600,
+        "height": 2200,
+        "border": "replicate",
+        "autoScaleA4": true
+      },
+      "post": {
+        "sharpen": 0.35,
+        "contrastStretch": 0.6,
+        "unsharpRadius": 1.8,
+        "unsharpAmount": 1,
+        "unsharpThreshold": 4,
+        "useClahe": false,
+        "clahe": {
+          "clipLimit": 2,
+          "tileSize": 8
+        }
+      },
+      "overlays": {
+        "showEdges": false,
         "showContours": true,
         "showCandidates": true,
         "showBestQuad": true,

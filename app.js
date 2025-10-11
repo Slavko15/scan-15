@@ -16,6 +16,7 @@ const overlaySvg = document.getElementById("overlaySvg");
 const overlayContours = document.getElementById("overlayContours");
 const overlayCandidates = document.getElementById("overlayCandidates");
 const overlayBest = document.getElementById("overlayBestQuad");
+const toastEl = document.getElementById("toast");
 const runtimeStats = document.getElementById("runtimeStats");
 const frameInfo = document.getElementById("frameInfo");
 const constraintInfo = document.getElementById("constraintInfo");
@@ -37,6 +38,7 @@ const exportSettingsBtn = document.getElementById("exportSettings");
 
 const pipeline = new DocumentPipeline();
 const exportCanvas = document.createElement("canvas");
+const debugViewLabels = new Map(DEBUG_VIEWS.map((view) => [view.key, view.label]));
 
 let cvReady = false;
 let currentSettings = null;
@@ -53,12 +55,37 @@ let debugSuspended = false;
 let lastDiag = null;
 let lastTimes = null;
 let lastPreset = null;
+let toastTimeout = null;
 
 function ensureCanvasSize(canvas, width, height) {
   if (canvas.width === width && canvas.height === height) return;
   canvas.width = width;
   canvas.height = height;
 }
+
+function hideToast() {
+  if (!toastEl) return;
+  toastEl.classList.remove("visible");
+  toastEl.setAttribute("aria-hidden", "true");
+  if (toastTimeout) {
+    window.clearTimeout(toastTimeout);
+    toastTimeout = null;
+  }
+}
+
+function showToast(message, { duration = 2600 } = {}) {
+  if (!toastEl) return;
+  toastEl.textContent = message;
+  toastEl.classList.add("visible");
+  toastEl.setAttribute("aria-hidden", "false");
+  if (toastTimeout) window.clearTimeout(toastTimeout);
+  const timeout = Math.max(1600, duration);
+  toastTimeout = window.setTimeout(() => {
+    hideToast();
+  }, timeout);
+}
+
+toastEl?.addEventListener("click", () => hideToast());
 
 function loadOpenCV() {
   if (window.cv && typeof cv.getBuildInformation === "function") {
@@ -120,10 +147,14 @@ debugSelectB.value = debugViewB;
 
 debugSelectA.addEventListener("change", (event) => {
   debugViewA = event.target.value;
+  const label = debugViewLabels.get(debugViewA) ?? debugViewA;
+  showToast(`Debug View A → ${label}`);
 });
 
 debugSelectB.addEventListener("change", (event) => {
   debugViewB = event.target.value;
+  const label = debugViewLabels.get(debugViewB) ?? debugViewB;
+  showToast(`Debug View B → ${label}`);
 });
 
 function clearCanvas(canvas) {
@@ -346,10 +377,19 @@ function evaluatePerformance() {
       overlaysSuspended = false;
     }
 
+    const prevDebugSuspended = debugSuspended;
     if (fps < DEBUG_DROP_FPS) {
       debugSuspended = true;
     } else if (fps >= DEBUG_RECOVERY_FPS) {
       debugSuspended = false;
+    }
+
+    if (debugSuspended !== prevDebugSuspended) {
+      if (debugSuspended) {
+        showToast("Debug views paused to maintain frame rate.");
+      } else {
+        showToast("Debug views resumed.");
+      }
     }
 
     updateRuntimeStats();
