@@ -74,6 +74,45 @@ body {
   height: auto;
 }
 
+.detect-stage {
+  position: relative;
+  width: 100%;
+}
+
+.detect-stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.detect-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.detect-overlay.visible {
+  opacity: 1;
+}
+
+.detect-overlay .detect-shape {
+  fill: rgba(255, 221, 0, 0.18);
+  stroke: rgba(255, 221, 0, 0.9);
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.detect-overlay .detect-corners circle {
+  fill: rgba(255, 221, 0, 0.95);
+  stroke: rgba(0, 0, 0, 0.7);
+  stroke-width: 0.9;
+  vector-effect: non-scaling-stroke;
+}
+
 .scan-hint {
   font-size: 0.9rem;
   color: #666;
