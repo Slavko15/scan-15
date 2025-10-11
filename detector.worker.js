@@ -11,51 +11,83 @@ const OPENCV_BASES = [
   { base: '/opencv-simd/', script: 'opencv-simd-mt.js' },
   { base: '/opencv-simd/', script: 'opencv-simd.js' },
   { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0/build/', script: 'opencv.js' },
+  { base: 'https://unpkg.com/@techstark/opencv-js@4.9.0/dist/', script: 'opencv.js' },
   { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
 
 function shouldSkipVariant(base) {
   // Never skip CDN variants (they start with http/https)
   if (!base || base[0] !== '/') return false;
+  
+  // Always try cross-origin isolated environments
   if (self.crossOriginIsolated) return false;
 
-  // For local paths, check if we're in an environment where they'd be available
+  // For local paths, be more permissive in trying them
   try {
     const location = self.location;
-    if (!location) return true; // Skip if we can't determine location
+    // If we can't determine location, try the variant anyway (more permissive)
+    if (!location || !location.hostname) return false;
 
     const hostname = location.hostname;
-    if (!hostname) return true;
     const isLocalDev = hostname === 'localhost' ||
                        hostname === '127.0.0.1' ||
                        hostname.startsWith('192.168.') ||
                        hostname.startsWith('10.') ||
                        hostname.endsWith('.local');
 
-    // Only try local paths in development environments unless isolation requires same-origin assets
-    return !isLocalDev;
+    // Skip local paths only in clearly remote environments
+    // But be more permissive - try them unless we're clearly on a remote domain
+    if (isLocalDev) return false; // Always try in local dev
+    
+    // For remote environments, skip local paths (they won't exist)
+    return true;
   } catch (err) {
     console.warn('failed to evaluate worker location', err);
-    return !self.crossOriginIsolated; // Prefer local variants when isolation is required
+    // On error, try the variant (more permissive)
+    return false;
   }
 }
 
-async function loadClassicScript(url) {
-  if (typeof importScripts === 'function') {
+async function loadClassicScript(url, retries = 3, delay = 1000) {
+  let lastError;
+  
+  for (let attempt = 0; attempt < retries; attempt++) {
     try {
-      importScripts(url);
-      return;
+      if (typeof importScripts === 'function') {
+        try {
+          importScripts(url);
+          return;
+        } catch (err) {
+          console.warn(`importScripts failed for ${url} (attempt ${attempt + 1}/${retries}), falling back to fetch`, err);
+          lastError = err;
+        }
+      }
+      
+      const response = await fetch(url, {
+        mode: 'cors',
+        cache: 'default',
+      });
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
+      }
+      
+      const source = await response.text();
+      const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
+      loader(self.Module || {}, self);
+      return; // Success!
     } catch (err) {
-      console.warn('importScripts failed, falling back to fetch', err);
+      lastError = err;
+      console.warn(`Load attempt ${attempt + 1}/${retries} failed for ${url}:`, err?.message || err);
+      
+      if (attempt < retries - 1) {
+        // Wait before retrying (exponential backoff)
+        await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, attempt)));
+      }
     }
   }
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
-  }
-  const source = await response.text();
-  const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
-  loader(self.Module || {}, self);
+  
+  throw lastError || new Error(`Failed to load ${url} after ${retries} attempts`);
 }
 
 const HISTORY_WINDOW = 5;
@@ -140,35 +172,66 @@ function createBitmapFallbackError() {
 function ensureCV() {
   if (state.cvReady) return state.cvReady;
   state.cvReady = (async () => {
-    for (const variant of OPENCV_BASES) {
+    const errors = [];
+    
+    for (let i = 0; i < OPENCV_BASES.length; i++) {
+      const variant = OPENCV_BASES[i];
+      const variantLabel = `${variant.base}${variant.script}`;
+      
       try {
         if (shouldSkipVariant(variant.base)) {
+          console.log(`Skipping variant ${i + 1}/${OPENCV_BASES.length}: ${variantLabel} (environment check)`);
           continue;
         }
+        
+        console.log(`Trying variant ${i + 1}/${OPENCV_BASES.length}: ${variantLabel}`);
+        
         await new Promise((resolve, reject) => {
+          // Check if OpenCV is already loaded
           if (self.cv && cv.getBuildInformation) {
+            console.log('OpenCV already loaded');
             resolve();
             return;
           }
+          
+          // Set up Module configuration
           self.Module = {
             locateFile: (path) => `${variant.base}${path}`,
             mainScriptUrlOrBlob: `${variant.base}${variant.script}`,
-            onRuntimeInitialized() { resolve(); },
+            onRuntimeInitialized() { 
+              console.log(`OpenCV initialized successfully from ${variantLabel}`);
+              resolve(); 
+            },
           };
-          loadClassicScript(`${variant.base}${variant.script}`).catch(reject);
+          
+          // Load the script with retries
+          loadClassicScript(`${variant.base}${variant.script}`, 2, 500).catch(reject);
         });
-        self.postMessage({ type: 'ready', data: { variant } });
+        
+        // Success! Notify and return
+        console.log(`OpenCV loaded successfully from variant ${i + 1}/${OPENCV_BASES.length}`);
+        self.postMessage({ type: 'ready', data: { variant: variantLabel } });
         return;
       } catch (err) {
+        const errorMsg = err?.message || String(err);
+        errors.push({ variant: variantLabel, error: errorMsg });
+        
+        // Clean up failed module
         try {
           delete self.Module;
+          delete self.cv;
         } catch (cleanupErr) {
           console.warn('failed to reset Module after opencv load failure', cleanupErr);
         }
-        console.warn('opencv load failed in worker', err);
+        
+        console.error(`Variant ${i + 1}/${OPENCV_BASES.length} failed: ${variantLabel}`, errorMsg);
       }
     }
-    throw new Error('Failed to load OpenCV in worker');
+    
+    // All variants failed - provide detailed error
+    console.error('All OpenCV variants failed:', errors);
+    const errorDetails = errors.map((e, i) => `\n  ${i + 1}. ${e.variant}: ${e.error}`).join('');
+    throw new Error(`Failed to load OpenCV in worker. Attempted ${errors.length} variant(s):${errorDetails}`);
   })();
   return state.cvReady;
 }
