@@ -48,6 +48,7 @@ const DEFAULT_STATE = {
     autoScaleA4: true
   },
   post: {
+    paperEnhance: true,
     sharpen: 0.4,
     contrastStretch: 1,
     unsharpRadius: 2,
@@ -380,6 +381,11 @@ const CONTROL_DEFS = [
     title: "Post-Enhance",
     items: [
       {
+        id: "paperEnhance",
+        label: "Paper enhance",
+        type: "toggle"
+      },
+      {
         id: "sharpen",
         label: "Sharpen amount",
         type: "range",
@@ -666,7 +672,10 @@ export function initControls({
   presetDefinitions
 }) {
   const persisted = loadPersistedState();
-  const uiState = mapSettingsToUiState(persisted ?? DEFAULT_STATE);
+  const uiState = mapSettingsToUiState(DEFAULT_STATE);
+  if (persisted) {
+    mergeState(uiState, mapSettingsToUiState(persisted));
+  }
   const controlRefs = new Map();
 
   CONTROL_DEFS.forEach((group) => {
