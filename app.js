@@ -2,56 +2,10 @@ import {
   orderQuad,
   quadSane,
 } from './geometry.js';
-import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
 
 (() => {
-  const testHarness = (() => {
-    if (typeof window === 'undefined') return null;
-    const existing = window.__scannerTestHook;
-    const harness = existing && typeof existing === 'object' ? existing : {};
-    harness.events = Array.isArray(harness.events) ? harness.events : [];
-    harness.snapshot = harness.snapshot || null;
-    if (typeof harness.clearEvents !== 'function') {
-      harness.clearEvents = () => { harness.events.length = 0; };
-    }
-    if (typeof harness.getEvents !== 'function') {
-      harness.getEvents = () => harness.events.map((entry) => ({ ...entry }));
-    }
-    window.__scannerTestHook = harness;
-    return harness;
-  })();
 
-  function cloneForTest(value) {
-    if (typeof value === 'undefined') return undefined;
-    if (typeof structuredClone === 'function') {
-      try { return structuredClone(value); } catch (err) { /* ignore */ }
-    }
-    try {
-      return JSON.parse(JSON.stringify(value));
-    } catch (err) {
-      return value;
-    }
-  }
 
-  function pushTestEvent(event, detail) {
-    if (!testHarness) return;
-    const entry = {
-      event,
-      detail: detail === undefined ? undefined : cloneForTest(detail),
-      timestamp: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
-    };
-    testHarness.events.push(entry);
-    if (testHarness.events.length > 250) {
-      testHarness.events.splice(0, testHarness.events.length - 250);
-    }
-    if (typeof testHarness.onEvent === 'function') {
-      try {
-        testHarness.onEvent(entry);
-      } catch (err) {
-        console.warn('test harness listener failed', err);
-      }
-    }
-  }
   const OPENCV_BASES = [
     { base: '/opencv-simd/', script: 'opencv-simd-mt.js', label: 'simd+threads' },
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
@@ -109,7 +63,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   const PAD = 40;
   const TELEMETRY_PREFIX = '[scan]';
   const HANDLE_RADIUS = 24;
-  const DEBUG_DETECTION_TOASTS = true;
 
   const els = {
     video: document.getElementById('video'),
@@ -169,8 +122,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     captureCanvas: null,
     captureCtx: null,
     useImageDataForDetection: false,
-    lastDetectionSummary: null,
-    lastDetectionSummaryAt: 0,
   };
 
   function showToast(message, options = {}) {
@@ -211,53 +162,8 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     }, duration);
   }
 
-  function debugDetectionStep(step, message, options = {}) {
-    if (!DEBUG_DETECTION_TOASTS) return;
-    const {
-      id = null,
-      throttleMs = 2000,
-      duration = 3600,
-      variant = 'info',
-      once = false,
-    } = options;
-    showToast(`Detection: ${message}`, {
-      id: id || `detection-${step}`,
-      throttleMs,
-      duration,
-      variant,
-      once,
-    });
-  }
 
-  function updateTestSnapshot() {
-    if (!testHarness) return;
-    const cloneQuad = (quad) => (quad ? quad.map((p) => ({ x: p.x, y: p.y })) : null);
-    testHarness.snapshot = {
-      fixture: state.fixture?.name ?? null,
-      hasSIMD: state.hasSIMD,
-      detectionConfidence: state.detectionConfidence,
-      bestQuad: cloneQuad(state.bestQuad),
-      autoQuad: cloneQuad(state.autoQuad),
-      manualQuad: cloneQuad(state.manualQuad),
-      detectionSize: { ...state.detectionSize },
-      fixtureSize: state.fixture ? { width: state.fixture.width, height: state.fixture.height } : null,
-      overlaySize: { width: els.overlay.width, height: els.overlay.height },
-      binarySize: { width: els.binary.width, height: els.binary.height },
-      resultSize: { width: els.result.width, height: els.result.height },
-      buttons: {
-        startDisabled: els.btnStart.disabled,
-        scanDisabled: els.btnScan.disabled,
-        downloadDisabled: els.btnDownload.disabled,
-      },
-      statusText: els.status.textContent,
-    };
-  }
 
-  if (testHarness) {
-    testHarness.getSnapshot = () => (testHarness.snapshot ? cloneForTest(testHarness.snapshot) : null);
-    testHarness.getEvents = () => testHarness.events.map((entry) => ({ ...entry, detail: cloneForTest(entry.detail) }));
-    testHarness.clearEvents = () => { testHarness.events.length = 0; };
-  }
 
   function logEvent(event, detail) {
     if (typeof detail !== 'undefined') {
@@ -265,20 +171,17 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     } else {
       console.info(`${TELEMETRY_PREFIX} ${event}`);
     }
-    pushTestEvent(event, detail);
   }
 
   function setButtons(running) {
-    const hasFixture = Boolean(state.fixture);
-    const active = running || hasFixture;
+    const active = running;
     els.btnStart.disabled = active;
-    els.btnStop.disabled = !running || hasFixture;
-    els.btnTorch.disabled = !state.track || hasFixture;
+    els.btnStop.disabled = !running;
+    els.btnTorch.disabled = !state.track;
     const canCapture = active && !!state.bestQuad && !state.captureInProgress;
     els.btnScan.disabled = !canCapture;
     els.btnAdjust.disabled = !active;
     els.btnResetAdjust.disabled = !active || (!state.manualEnabled && !state.manualQuad);
-    updateTestSnapshot();
   }
 
   function flashStatus(text) {
@@ -286,9 +189,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     if (state.statusTimer) clearTimeout(state.statusTimer);
     state.statusTimer = setTimeout(() => {
       els.status.textContent = 'Ready';
-      updateTestSnapshot();
     }, STATUS_RESET_MS);
-    updateTestSnapshot();
   }
 
   async function loadOpenCV(onReady) {
@@ -380,32 +281,27 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   function ensureDetectorWorker() {
     if (state.detectorWorker) return;
     state.detectorWorker = new Worker('detector.worker.js', { type: 'module' });
-    debugDetectionStep('worker-created', 'worker created', { once: true, throttleMs: 0 });
     state.detectorWorker.addEventListener('message', (event) => {
       const { type, data } = event.data || {};
       if (type === 'ready') {
         state.detectorReady = true;
         logEvent('detector-ready', data);
-        debugDetectionStep('worker-ready', `worker ready (${data?.variant?.label || 'unknown'})`, {
           variant: 'success',
           once: true,
           throttleMs: 0,
         });
       } else if (type === 'detection') {
-        debugDetectionStep('result-received', 'result received from worker', { throttleMs: 4000 });
         handleDetectionResult(data);
       } else if (type === 'log') {
         logEvent(`detector:${data.event}`, data.detail);
       } else if (type === 'error') {
         console.error('Detector error', data?.error);
-        debugDetectionStep('worker-error', data?.error ? `error: ${data.error}` : 'unknown worker error', {
           variant: 'error',
           throttleMs: 0,
         });
         if (data?.recoverable && data?.reason === 'bitmap-processing-unsupported') {
           state.useImageDataForDetection = true;
           logEvent('detector-fallback', { reason: data.reason });
-          debugDetectionStep('worker-fallback', 'bitmap unsupported — switching to ImageData', {
             variant: 'warning',
             once: true,
             throttleMs: 0,
@@ -428,26 +324,17 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       els.adjustHint.hidden = true;
       els.btnAdjust.classList.remove('scan-btn--attention');
     }
-    pushTestEvent('detection-result', {
       confidence: state.detectionConfidence,
       bestQuad: state.bestQuad ? state.bestQuad.map((p) => ({ x: p.x, y: p.y })) : null,
       detectionSize: state.detectionSize,
     });
-    updateTestSnapshot();
     scheduleDetectionFrame();
   }
 
   function drawDetectionOverlay(quad) {
     overlayCtx.clearRect(0, 0, els.overlay.width, els.overlay.height);
     const hasViewSize = els.view.width > 0 && els.view.height > 0;
-    if (state.fixture?.image && hasViewSize) {
-      try {
-        viewCtx.drawImage(state.fixture.image, 0, 0, els.view.width, els.view.height);
-      } catch (err) {
-        console.warn('fixture draw failed', err);
-        viewCtx.clearRect(0, 0, els.view.width, els.view.height);
-      }
-    } else if (hasViewSize && els.video.readyState >= 2 && !els.video.paused && !els.video.ended) {
+    if (hasViewSize && els.video.readyState >= 2 && !els.video.paused && !els.video.ended) {
       try {
         viewCtx.drawImage(els.video, 0, 0, els.view.width, els.view.height);
       } catch (err) {
@@ -457,7 +344,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       viewCtx.clearRect(0, 0, els.view.width, els.view.height);
     }
     if (!quad || quad.length !== 4) {
-      updateTestSnapshot();
       return;
     }
     const ctx = overlayCtx;
@@ -482,7 +368,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       ctx.fillText(`Auto • ${(state.detectionConfidence * 100).toFixed(0)}%`, 12, 24);
     }
     ctx.restore();
-    updateTestSnapshot();
   }
 
   function drawHandles(quad) {
@@ -563,7 +448,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       return state.captureCtx.getImageData(0, 0, state.captureCanvas.width, state.captureCanvas.height);
     } catch (err) {
       console.error('Failed to read frame for detection', err);
-      debugDetectionStep('capture-read-error', 'failed to read pixels for detection', {
         variant: 'error',
         throttleMs: 4000,
       });
@@ -779,151 +663,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     return new ImageData(dst, targetW, targetH);
   }
 
-  async function processFixtureCapture(bitmap, quad, options) {
-    const sourceCanvas = document.createElement('canvas');
-    sourceCanvas.width = bitmap.width;
-    sourceCanvas.height = bitmap.height;
-    const sourceCtx = sourceCanvas.getContext('2d', { willReadFrequently: true });
-    sourceCtx.drawImage(bitmap, 0, 0);
-    const sourceData = sourceCtx.getImageData(0, 0, bitmap.width, bitmap.height);
 
-    const { targetW, targetH } = computeFallbackTargetSize(quad, options);
-    const warped = warpPerspective(sourceData, quad, Math.max(1, targetW), Math.max(1, targetH));
-    const processed = options.blackWhite ? applyMonochrome(warped) : enhanceColorImage(warped);
-
-    const pad = options.padding ?? 0;
-    const finalCanvas = document.createElement('canvas');
-    finalCanvas.width = processed.width + pad * 2;
-    finalCanvas.height = processed.height + pad * 2;
-    const finalCtx = finalCanvas.getContext('2d');
-    finalCtx.fillStyle = '#fff';
-    finalCtx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
-    const processedCanvas = document.createElement('canvas');
-    processedCanvas.width = processed.width;
-    processedCanvas.height = processed.height;
-    processedCanvas.getContext('2d').putImageData(processed, 0, 0);
-    finalCtx.drawImage(processedCanvas, pad, pad);
-
-    const imageBitmap = await createImageBitmap(finalCanvas);
-    return {
-      imageBitmap,
-      width: finalCanvas.width,
-      height: finalCanvas.height,
-      meta: {
-        width: finalCanvas.width,
-        height: finalCanvas.height,
-        mode: options.blackWhite ? 'bw' : 'color',
-        preset: options.preset,
-      },
-    };
-  }
-
-  async function loadFixtureFromQuery() {
-    if (typeof window === 'undefined') return null;
-    const params = new URLSearchParams(window.location.search);
-    const fixtureName = params.get('fixture');
-    if (!fixtureName) return null;
-    const fixtureConfig = RECEIPT_FIXTURES[fixtureName] || { src: `tests/${fixtureName}` };
-    const hasReferenceQuad = Boolean(fixtureConfig.normalizedQuad);
-    if (!hasReferenceQuad) {
-      ensureDetectorWorker();
-      ensureProcessorWorker();
-    }
-    const image = new Image();
-    image.decoding = 'async';
-    image.src = fixtureConfig.src || `tests/${fixtureName}`;
-    try {
-      await image.decode();
-    } catch (err) {
-      console.error('Failed to load fixture image', err);
-      flashStatus('Fixture failed to load');
-      return null;
-    }
-
-    const quad = fixtureConfig.normalizedQuad
-      ? buildFixtureQuad(fixtureName, image.naturalWidth, image.naturalHeight)
-      : null;
-
-    state.fixture = {
-      name: fixtureName,
-      image,
-      width: image.naturalWidth,
-      height: image.naturalHeight,
-      quad,
-      fallback: hasReferenceQuad,
-    };
-    state.lastDetectionSummary = null;
-    state.lastDetectionSummaryAt = 0;
-    els.video.style.display = 'none';
-    updateOverlaySize(state.fixture.width, state.fixture.height);
-    els.binary.width = state.fixture.width;
-    els.binary.height = state.fixture.height;
-    els.result.width = state.fixture.width;
-    els.result.height = state.fixture.height;
-    ensureCaptureCanvas(state.fixture.width, state.fixture.height);
-    state.detectionSize = { width: state.fixture.width, height: state.fixture.height };
-    if (quad) {
-      state.bestQuad = quad.map((p) => ({ ...p }));
-      state.autoQuad = state.bestQuad.map((p) => ({ ...p }));
-      state.detectionConfidence = 1;
-    } else {
-      state.bestQuad = null;
-      state.autoQuad = null;
-      state.detectionConfidence = 0;
-    }
-    drawDetectionOverlay(state.bestQuad);
-    setButtons(true);
-    els.status.textContent = `Fixture: ${fixtureName}`;
-    flashStatus('Fixture ready — adjust or capture');
-    if (hasReferenceQuad) {
-      state.detectorReady = true;
-      logEvent('detector-ready', { variant: 'fixture-reference' });
-    }
-    logEvent('fixture-loaded', { name: fixtureName, hasReferenceQuad: Boolean(quad) });
-    updateTestSnapshot();
-
-    if (state.detectorWorker) {
-      if ('transferControlToOffscreen' in els.binary && !state.binaryOffscreen) {
-        const offscreen = els.binary.transferControlToOffscreen();
-        state.detectorWorker.postMessage({
-          type: 'init-canvas',
-          canvas: offscreen,
-        }, [offscreen]);
-        state.binaryOffscreen = true;
-      }
-      state.detectorWorker.postMessage({
-        type: 'configure',
-        config: {
-          downscale: DOWNSCALE,
-          receiptMode: RECEIPT_MODE,
-          canvasSize: { width: state.fixture.width, height: state.fixture.height },
-        },
-      });
-      try {
-        const bitmap = await createImageBitmap(image);
-        state.detectionPending = true;
-        state.detectorWorker.postMessage({
-          type: 'frame',
-          bitmap,
-          width: state.fixture.width,
-          height: state.fixture.height,
-          config: {
-            downscale: DOWNSCALE,
-            receiptMode: RECEIPT_MODE,
-            hasSIMD: state.hasSIMD,
-            manualOverride: state.manualEnabled,
-          },
-          mediaTime: 0,
-        }, [bitmap]);
-      } catch (err) {
-        console.error('Failed to run fixture detection', err);
-        logEvent('fixture-detection-error', { error: err?.message || String(err) });
-        state.detectionPending = false;
-      }
-    }
-
-    return state.fixture;
-  }
 
   function scheduleDetectionFrame() {
     if (!state.stream || !state.detectorWorker) return;
@@ -951,16 +691,11 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   function captureFrameForDetection(mediaTime = 0) {
     if (!state.detectorWorker || state.detectionPending) return;
     state.detectionPending = true;
-    debugDetectionStep('capture-start', 'capturing frame for detection', { throttleMs: 4000 });
 
     const postImageData = () => {
       const frameData = captureFrameImageData();
       if (!frameData) {
         state.detectionPending = false;
-        debugDetectionStep('capture-no-frame', 'no frame data captured', {
-          variant: 'error',
-          throttleMs: 4000,
-        });
         return;
       }
       try {
@@ -977,32 +712,18 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
           },
           mediaTime,
         }, [frameData.data.buffer]);
-        debugDetectionStep('frame-posted-imagedata', 'ImageData sent to detector worker', {
-          throttleMs: 4000,
-        });
       } catch (err) {
         console.error('Failed to post ImageData for detection', err);
         state.detectionPending = false;
-        debugDetectionStep('frame-post-error', 'failed to send ImageData to detector', {
-          variant: 'error',
-          throttleMs: 0,
-        });
       }
     };
 
     if (state.useImageDataForDetection) {
-      debugDetectionStep('imagedata-path', 'using ImageData for detection', {
-        throttleMs: 0,
-        once: true,
-      });
       postImageData();
       return;
     }
 
     createImageBitmap(els.video).then((bitmap) => {
-      debugDetectionStep('bitmap-created', 'ImageBitmap captured from video', {
-        throttleMs: 6000,
-      });
       const width = bitmap.width;
       const height = bitmap.height;
       state.detectorWorker.postMessage({
@@ -1018,20 +739,9 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
         },
         mediaTime,
       }, [bitmap]);
-      debugDetectionStep('frame-posted-bitmap', 'ImageBitmap sent to detector worker', {
-        throttleMs: 4000,
-      });
     }).catch((err) => {
       console.error('Failed to create ImageBitmap for detection', err);
       state.useImageDataForDetection = true;
-      debugDetectionStep('bitmap-failed', 'ImageBitmap capture failed — switching to ImageData', {
-        variant: 'warning',
-        throttleMs: 0,
-      });
-      debugDetectionStep('imagedata-path', 'using ImageData for detection', {
-        throttleMs: 0,
-        once: true,
-      });
       postImageData();
     });
   }
@@ -1092,21 +802,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     } else if (!state.manualEnabled) {
       els.adjustHint.hidden = true;
       els.btnAdjust.classList.remove('scan-btn--attention');
-    }
-    const hasQuad = Boolean(overlayQuad && overlayQuad.length === 4);
-    const confidencePct = Math.round((state.detectionConfidence || 0) * 100);
-    const summaryBucket = `${hasQuad ? 'quad' : 'none'}-${Math.round(confidencePct / 5) * 5}`;
-    const now = Date.now();
-    if (DEBUG_DETECTION_TOASTS && (summaryBucket !== state.lastDetectionSummary || (now - state.lastDetectionSummaryAt) > 8000)) {
-      debugDetectionStep('result-summary', hasQuad
-        ? `quadrilateral detected (${confidencePct}% confidence)`
-        : `no quadrilateral detected (${confidencePct}% confidence)`, {
-        id: `detection-summary-${summaryBucket}`,
-        throttleMs: 0,
-        variant: hasQuad ? 'success' : 'warning',
-      });
-      state.lastDetectionSummary = summaryBucket;
-      state.lastDetectionSummaryAt = now;
     }
     scheduleDetectionFrame();
   }
@@ -1240,8 +935,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     stopCamera();
     ensureDetectorWorker();
     ensureProcessorWorker();
-    state.lastDetectionSummary = null;
-    state.lastDetectionSummaryAt = 0;
 
     const constraints = {
       audio: false,
@@ -1297,8 +990,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       els.video.cancelVideoFrameCallback(state.detectionFrameHandle);
     }
     state.detectionFrameHandle = null;
-    state.lastDetectionSummary = null;
-    state.lastDetectionSummaryAt = 0;
     if (state.stream) {
       state.stream.getTracks().forEach((t) => t.stop());
       state.stream = null;
@@ -1347,9 +1038,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
 
     let bitmap;
     try {
-      if (state.fixture?.image) {
-        bitmap = await createImageBitmap(state.fixture.image);
-      } else if (state.track && 'ImageCapture' in window) {
+      if (state.track && 'ImageCapture' in window) {
         const ic = new ImageCapture(state.track);
         const blob = await ic.takePhoto();
         bitmap = await createImageBitmap(blob);
@@ -1378,21 +1067,6 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     flashStatus('Processing…');
     logEvent('capture-start');
 
-    if (state.fixture?.fallback && state.fixture.quad) {
-      try {
-        const result = await processFixtureCapture(bitmap, quad, options);
-        if (bitmap.close) bitmap.close();
-        handleProcessedCapture(result);
-      } catch (err) {
-        console.error('Fixture processing failed', err);
-        if (bitmap.close) bitmap.close();
-        flashStatus('Processing failed — try again');
-        state.captureInProgress = false;
-        setButtons(Boolean(state.stream));
-      }
-      return;
-    }
-
     ensureProcessorWorker();
     state.processorWorker.postMessage({
       type: 'process',
@@ -1412,13 +1086,11 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     els.btnDownload.disabled = true;
     setTimeout(() => {
       els.btnDownload.disabled = false;
-      updateTestSnapshot();
     }, DOWNLOAD_RETRY_DELAY);
     flashStatus(meta?.mode === 'bw' ? 'Captured (B&W) ✓' : 'Captured ✓');
     logEvent('capture-success', meta);
     state.captureInProgress = false;
     setButtons(Boolean(state.stream));
-    updateTestSnapshot();
   }
 
   async function downloadResult() {
@@ -1436,12 +1108,10 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
       saveBlob(blob, filename);
       flashStatus('Download ready ✓');
       logEvent('download', { format: fmt, size: blob.size });
-      updateTestSnapshot();
     } catch (err) {
       console.error('download failed', err);
       flashStatus('Download failed — retry');
       logEvent('download-error', err);
-      updateTestSnapshot();
     }
   }
 
@@ -1512,30 +1182,21 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     els.overlay.addEventListener('pointermove', handleOverlayPointerMove);
     els.overlay.addEventListener('pointerup', handleOverlayPointerUp);
     els.overlay.addEventListener('pointercancel', handleOverlayPointerUp);
-    updateTestSnapshot();
   }
 
   async function init() {
     setupDeviceMotion();
-    const fixturePromise = loadFixtureFromQuery();
     try {
       await loadOpenCV(() => {
-        if (!state.fixture) {
-          els.status.textContent = 'opencv: ready';
-        }
-        updateTestSnapshot();
+        els.status.textContent = 'opencv: ready';
       });
     } catch (err) {
       console.error(err);
       els.status.textContent = 'opencv: fallback mode';
       logEvent('opencv-load-error', err);
       logEvent('opencv-ready', { variant: 'fallback' });
-      updateTestSnapshot();
     }
-    const fixture = await fixturePromise;
-    if (!fixture) {
-      setButtons(false);
-    }
+    setButtons(false);
     handleDetectionLoop();
   }
 
