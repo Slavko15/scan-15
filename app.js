@@ -162,6 +162,31 @@ function clearCanvas(canvas) {
   ctx?.clearRect(0, 0, canvas.width, canvas.height);
 }
 
+function drawPlaceholder(canvas, messageLines) {
+  if (!canvas) return;
+  const width = canvas.width || videoEl?.videoWidth || 640;
+  const height = canvas.height || videoEl?.videoHeight || 360;
+  ensureCanvasSize(canvas, width, height);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const lines = Array.isArray(messageLines)
+    ? messageLines
+    : String(messageLines ?? "").split("\n");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#0b0d12";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+  const fontSize = Math.min(24, Math.max(14, Math.round(canvas.width / 30)));
+  ctx.font = `${fontSize}px "Inter", "Segoe UI", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const lineHeight = Math.max(fontSize * 1.35, 20);
+  const startY = canvas.height / 2 - ((lines.length - 1) * lineHeight) / 2;
+  lines.forEach((line, index) => {
+    ctx.fillText(line, canvas.width / 2, startY + index * lineHeight);
+  });
+}
+
 function pointsToSvg(points) {
   return points
     .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
@@ -334,25 +359,35 @@ function disposeStageMats(stageMats) {
 }
 
 function renderDebugViews(stageMats) {
-  if (debugSuspended) {
-    clearCanvas(debugCanvasA);
-    clearCanvas(debugCanvasB);
-    return;
-  }
-
   const entries = [
     { canvas: debugCanvasA, key: debugViewA },
     { canvas: debugCanvasB, key: debugViewB }
   ];
 
+  if (debugSuspended) {
+    const message = [
+      "Debug views paused",
+      `Need ≥ ${DEBUG_RECOVERY_FPS} FPS (now ${fps})`
+    ];
+    entries.forEach(({ canvas }) => drawPlaceholder(canvas, message));
+    return;
+  }
+
   entries.forEach(({ canvas, key }) => {
-    const mat = stageMats[key];
-    if (!mat) {
-      clearCanvas(canvas);
+    const mat = stageMats?.[key];
+    if (!mat || mat.cols === 0 || mat.rows === 0 || mat.isDeleted?.()) {
+      const label = debugViewLabels.get(key) ?? key;
+      drawPlaceholder(canvas, [label, "No frame data"]);
       return;
     }
-    ensureCanvasSize(canvas, mat.cols, mat.rows);
-    cv.imshow(canvas, mat);
+    try {
+      ensureCanvasSize(canvas, mat.cols, mat.rows);
+      cv.imshow(canvas, mat);
+    } catch (err) {
+      console.error(`Failed to render debug view \"${key}\"`, err);
+      const label = debugViewLabels.get(key) ?? key;
+      drawPlaceholder(canvas, [label, "Render error"]);
+    }
   });
 }
 
@@ -464,8 +499,35 @@ async function init() {
   });
   exportSettingsBtn?.addEventListener("click", () => controlApi.exportSettings());
 
-  await loadOpenCV();
+  const openCvStart = performance.now();
+  try {
+    await loadOpenCV();
+  } catch (err) {
+    console.error("OpenCV load failed", err);
+    showToast("Failed to load OpenCV. Check console for details.", { duration: 4000 });
+    runtimeStats.textContent = "OpenCV load failure";
+    return;
+  }
   cvReady = true;
+  const initMs = Math.round(performance.now() - openCvStart);
+  let versionLabel = "OpenCV.js";
+  if (typeof cv?.getBuildInformation === "function") {
+    try {
+      const buildInfo = cv.getBuildInformation();
+      const match = buildInfo.match(/OpenCV(?:\.js)?\s+([0-9.]+)/);
+      if (match?.[1]) {
+        versionLabel = `OpenCV.js ${match[1]}`;
+      }
+    } catch (err) {
+      console.warn("Unable to read OpenCV build info", err);
+    }
+  } else if (cv?.VERSION) {
+    const { major, minor, revision } = cv.VERSION;
+    if (typeof major === "number") {
+      versionLabel = `OpenCV.js ${major}.${minor ?? 0}.${revision ?? 0}`;
+    }
+  }
+  showToast(`${versionLabel} ready in ${initMs}ms`, { duration: 3600 });
   controlApi.setClaheAvailable(typeof cv.createCLAHE === "function");
   await startCamera();
   updateRuntimeStats();
