@@ -59,6 +59,25 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js', label: 'baseline' },
   ];
 
+  function shouldSkipVariant(base) {
+    if (!base || base[0] !== '/') return false;
+    if (typeof window === 'undefined') return true;
+    if (window.crossOriginIsolated) return false;
+    try {
+      const { hostname } = window.location || {};
+      if (!hostname) return true;
+      const isLocalDev = hostname === 'localhost'
+        || hostname === '127.0.0.1'
+        || hostname.startsWith('192.168.')
+        || hostname.startsWith('10.')
+        || hostname.endsWith('.local');
+      return !isLocalDev;
+    } catch (err) {
+      console.warn('failed to evaluate window location', err);
+      return true;
+    }
+  }
+
   const VIDEO_W = 1920;
   const VIDEO_H = 1080;
   const DETECTION_INTERVAL_MS = 130;
@@ -259,8 +278,7 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
 
   async function loadOpenCV(onReady) {
     for (const variant of OPENCV_BASES) {
-      if (variant.base.startsWith('/') && typeof window !== 'undefined' && !window.location.pathname.includes(variant.base)) {
-        // Skip local variants if not hosted.
+      if (shouldSkipVariant(variant.base)) {
         continue;
       }
       try {
