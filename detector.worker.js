@@ -150,6 +150,7 @@ function ensureCV() {
           }
           self.Module = {
             locateFile: (path) => `${variant.base}${path}`,
+            mainScriptUrlOrBlob: `${variant.base}${variant.script}`,
             onRuntimeInitialized() { resolve(); },
           };
           loadClassicScript(`${variant.base}${variant.script}`).catch(reject);
@@ -157,6 +158,11 @@ function ensureCV() {
         self.postMessage({ type: 'ready', data: { variant } });
         return;
       } catch (err) {
+        try {
+          delete self.Module;
+        } catch (cleanupErr) {
+          console.warn('failed to reset Module after opencv load failure', cleanupErr);
+        }
         console.warn('opencv load failed in worker', err);
       }
     }
