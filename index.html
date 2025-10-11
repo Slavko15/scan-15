@@ -1,93 +1,417 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Scan-15 Receipt Scanner</title>
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <main class="scan-app">
-      <header class="scan-header">
-        <h1 class="scan-title">Receipt scanner</h1>
-        <p class="scan-subtitle">
-          Capture a crisp, cropped copy of your receipt straight from your phone.
-        </p>
-      </header>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>OpenCV.js Document Scanner – CodePen</title>
+<style>
+  :root { --bg:#0e0f12; --fg:#eaecef; --muted:#9aa0a6; --accent:#ffd54a; --danger:#ff6166; --ok:#4caf50; }
+  html,body { height:100%; background:var(--bg); color:var(--fg); font:14px/1.3 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 12px; font-weight: 600; letter-spacing:.2px; }
+  .cam {
+    position: relative; border: 1px solid #1f2328; border-radius: 16px; overflow: hidden;
+    background:#111; aspect-ratio: 3/4; display:flex; align-items:center; justify-content:center;
+  }
+  video, canvas#view {
+    position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block;
+  }
+  .hud {
+    position:absolute; inset:0; pointer-events:none;
+  }
+  .guides {
+    position:absolute; inset:0; pointer-events:none; outline: 100vmax solid rgba(255,213,74,.05);
+  }
+  .controls {
+    display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;
+  }
+  button, .btn {
+    appearance:none; border:1px solid #2a2f36; background:#181b20; color:var(--fg);
+    padding:10px 12px; border-radius: 12px; cursor:pointer; font-weight:600;
+  }
+  button:hover { border-color:#3a414b; }
+  .primary { background:#22262c; }
+  .ok { border-color: #2c7; }
+  .danger { border-color: var(--danger); color: #ffd7d8; }
+  .pill {
+    display:inline-flex; align-items:center; gap:8px; padding:6px 10px; border-radius:999px; border:1px solid #2a2f36; background:#13161a; color:var(--muted); font-weight:600;
+  }
+  .row { display:flex; gap:12px; align-items:center; justify-content:space-between; margin:10px 0 14px; }
+  .status { font-size:12px; color:var(--muted); }
+  .canvases { display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-top:14px; }
+  .panel { background:#0f1115; border:1px solid #1f2328; border-radius:12px; padding:10px; }
+  .panel h2 { font-size:13px; margin:0 0 8px; color:#c7ccd3; font-weight:600; }
+  canvas#result, canvas#binary { width:100%; height:auto; background:#000; display:block; border-radius:8px; }
+  .overlay-callout {
+    position:absolute; left:50%; bottom:10px; transform:translateX(-50%);
+    background:rgba(0,0,0,.55); color:#fff; padding:6px 10px; border-radius:999px; font-size:12px;
+    pointer-events:none; border:1px solid rgba(255,255,255,.15);
+  }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>OpenCV.js Document Scanner (Live)</h1>
 
-      <section class="scan-controls" aria-label="Scanner controls">
-        <div class="scan-buttons">
-          <button id="btnStart" class="scan-btn">Start camera</button>
-          <button id="btnScan" class="scan-btn" disabled>Capture &amp; crop</button>
-          <button id="btnTorch" class="scan-btn" disabled>Toggle torch</button>
-          <button id="btnDownload" class="scan-btn" disabled>Download</button>
-          <button id="btnStop" class="scan-btn" disabled>Stop</button>
-          <button id="btnAdjust" class="scan-btn" disabled>Adjust shape</button>
-          <button id="btnResetAdjust" class="scan-btn" disabled>Reset shape</button>
-        </div>
-        <div class="scan-status-bar">
-          <span id="status" class="scan-status" role="status" aria-live="polite">opencv: loading…</span>
-          <label class="scan-format">
-            <span class="scan-format-label">Save as</span>
-            <select id="fmt" class="scan-select">
-              <option value="jpeg">JPEG</option>
-              <option value="png">PNG</option>
-            </select>
-          </label>
-          <label class="scan-format">
-            <span class="scan-format-label">Preset</span>
-            <select id="preset" class="scan-select">
-              <option value="photo">Photo</option>
-              <option value="scanner" selected>Scanner</option>
-            </select>
-          </label>
-          <label class="scan-toggle">
-            <input type="checkbox" id="toggleBW" class="scan-toggle-input" checked />
-            <span class="scan-toggle-label">Black &amp; white</span>
-          </label>
-        </div>
-      </section>
+  <div class="cam" id="cam">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="view"></canvas>
+    <div class="hud">
+      <div class="guides"></div>
+      <div class="overlay-callout" id="callout">Align receipt/document within the frame</div>
+    </div>
+  </div>
 
-      <section class="scan-panels" aria-label="Scanner previews">
-        <article class="scan-panel">
-          <h2 class="scan-panel-title">Camera preview</h2>
-          <div class="scan-frame">
-            <video id="video" playsinline muted aria-label="Live camera preview"></video>
-          </div>
-          <p class="scan-hint">
-            <span class="scan-tag">Tip</span>
-            Fill the frame, keep the receipt flat, and watch for the yellow border.
-          </p>
-        </article>
+  <div class="row">
+    <div class="pill" id="capabilities">Camera: <span id="capsText">checking…</span></div>
+    <div class="status" id="status">Loading OpenCV…</div>
+  </div>
 
-        <article class="scan-panel">
-          <h2 class="scan-panel-title">Detection view</h2>
-          <div class="scan-frame scan-frame--stacked">
-            <canvas id="view" role="img" aria-label="Detected quadrilateral preview"></canvas>
-            <canvas id="overlay" class="scan-overlay" aria-hidden="true"></canvas>
-          </div>
-          <p id="adjustHint" class="scan-hint" hidden>
-            <span class="scan-tag">Manual</span>
-            Drag the handles to fine-tune the crop. Tap Reset to start over.
-          </p>
-        </article>
+  <div class="controls">
+    <button id="btnStart" class="primary">Start Camera</button>
+    <button id="btnTorch" disabled>Toggle Torch</button>
+    <button id="btnScan" class="ok" disabled>Scan</button>
+    <button id="btnDownload" class="btn" disabled>Download</button>
+    <button id="btnStop" class="danger" disabled>Stop</button>
+  </div>
 
-        <article class="scan-panel">
-          <h2 class="scan-panel-title">Binary edges</h2>
-          <div class="scan-frame scan-frame--stacked">
-            <canvas id="binary" role="img" aria-label="Binary edge preview"></canvas>
-          </div>
-        </article>
+  <div class="canvases">
+    <div class="panel">
+      <h2>Result (warped + enhanced)</h2>
+      <canvas id="result" width="900" height="1200"></canvas>
+    </div>
+    <div class="panel">
+      <h2>Binary (preview of threshold)</h2>
+      <canvas id="binary" width="900" height="1200"></canvas>
+    </div>
+  </div>
+</div>
 
-        <article class="scan-panel">
-          <h2 class="scan-panel-title">Final result</h2>
-          <div class="scan-frame">
-            <canvas id="result" role="img" aria-label="Cropped receipt result"></canvas>
-          </div>
-        </article>
-      </section>
-    </main>
+<!-- Load OpenCV.js (WASM) -->
+<script>
+  const OPENCV_BASE = "https://docs.opencv.org/4.x/";
+  // Ensure WASM can be located on CodePen
+  window.Module = { locateFile: (p) => p.endsWith(".wasm") ? OPENCV_BASE + p : p };
+</script>
+<script src="https://docs.opencv.org/4.x/opencv.js"></script>
 
-    <script type="module" src="app.js" defer></script>
-  </body>
+<script>
+(function(){
+  const els = {
+    video: document.getElementById('video'),
+    view: document.getElementById('view'),
+    result: document.getElementById('result'),
+    binary: document.getElementById('binary'),
+    btnStart: document.getElementById('btnStart'),
+    btnTorch: document.getElementById('btnTorch'),
+    btnScan: document.getElementById('btnScan'),
+    btnDownload: document.getElementById('btnDownload'),
+    btnStop: document.getElementById('btnStop'),
+    status: document.getElementById('status'),
+    capsText: document.getElementById('capsText'),
+    callout: document.getElementById('callout'),
+  };
+
+  let stream = null;
+  let track = null;
+  let torchOn = false;
+  let anim = null;
+  let processing = false;
+  let ready = false;
+  let bestQuad = null; // cached from last frame
+
+  const vCtx = els.view.getContext('2d', { willReadFrequently: true });
+  const rCtx = els.result.getContext('2d');
+  const bCtx = els.binary.getContext('2d');
+
+  function log(msg){ els.status.textContent = msg; }
+
+  // Order polygon points TL, TR, BR, BL
+  function orderQuad(pts){
+    // pts: array of {x,y} length 4
+    const s = pts.map(p => p.x + p.y);
+    const d = pts.map(p => p.x - p.y);
+    const tl = pts[s.indexOf(Math.min(...s))];
+    const br = pts[s.indexOf(Math.max(...s))];
+    const tr = pts[d.indexOf(Math.max(...d))];
+    const bl = pts[d.indexOf(Math.min(...d))];
+    return [tl,tr,br,bl];
+  }
+
+  function hasTorchCapability() {
+    try {
+      const caps = track?.getCapabilities?.();
+      const torch = caps && 'torch' in caps ? 'yes' : 'no';
+      els.capsText.textContent = `rear camera • torch: ${torch}`;
+      return !!(caps && caps.torch);
+    } catch { return false; }
+  }
+
+  async function setTorch(on){
+    try {
+      await track.applyConstraints({ advanced: [{ torch: !!on }]});
+      torchOn = !!on;
+      els.btnTorch.textContent = torchOn ? 'Torch: On' : 'Torch: Off';
+    } catch(e){
+      console.warn('Torch not supported / failed', e);
+      log('Torch not supported on this device.');
+    }
+  }
+
+  async function startCamera(){
+    if (stream) return;
+    // Prefer environment (rear) camera
+    const constraints = {
+      audio: false,
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1280 }, height: { ideal: 1920 }
+      }
+    };
+    try {
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      els.video.srcObject = stream;
+      track = stream.getVideoTracks()[0];
+
+      // Canvas sizing to video
+      await els.video.play();
+      const vw = els.video.videoWidth || 720;
+      const vh = els.video.videoHeight || 1280;
+      // Maintain same aspect
+      els.view.width = vw; els.view.height = vh;
+
+      // UI
+      els.btnStop.disabled = false;
+      els.btnScan.disabled = false;
+      els.btnStart.disabled = true;
+
+      if (hasTorchCapability()) {
+        els.btnTorch.disabled = false;
+        els.btnTorch.textContent = 'Torch: Off';
+      } else {
+        els.btnTorch.disabled = true;
+      }
+
+      loop();
+      log('Camera started. Looking for document…');
+    } catch(e){
+      console.error(e);
+      log('Failed to start camera. Check permissions / HTTPS.');
+    }
+  }
+
+  function stopCamera(){
+    cancelAnimationFrame(anim);
+    anim = null;
+    bestQuad = null;
+    if (stream){
+      stream.getTracks().forEach(t => t.stop());
+      stream = null;
+      track = null;
+    }
+    vCtx.clearRect(0,0,els.view.width,els.view.height);
+    els.btnStart.disabled = false;
+    els.btnStop.disabled = true;
+    els.btnScan.disabled = true;
+    els.btnTorch.disabled = true;
+    log('Camera stopped.');
+  }
+
+  // Core per-frame processing: detect best 4-point contour
+  function detectQuadFromFrame(srcMat){
+    let gray = new cv.Mat();
+    let blur = new cv.Mat();
+    let edges = new cv.Mat();
+
+    try {
+      cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY);
+      cv.GaussianBlur(gray, blur, new cv.Size(5,5), 0);
+      cv.Canny(blur, edges, 60, 180, 3, false);
+
+      // Morph close to join gaps
+      let kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5,5));
+      cv.morphologyEx(edges, edges, cv.MORPH_CLOSE, kernel);
+
+      let contours = new cv.MatVector();
+      let hierarchy = new cv.Mat();
+      cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+      let best = null, bestArea = 0;
+      for (let i=0; i<contours.size(); i++){
+        let c = contours.get(i);
+        let peri = cv.arcLength(c, true);
+        let approx = new cv.Mat();
+        cv.approxPolyDP(c, approx, 0.02 * peri, true);
+        if (approx.rows === 4 && cv.isContourConvex(approx)){
+          // Area
+          let area = Math.abs(cv.contourArea(approx));
+          if (area > bestArea){
+            const pts = [];
+            for (let j=0; j<4; j++){
+              const x = approx.intPtr(j,0)[0];
+              const y = approx.intPtr(j,0)[1];
+              pts.push({x,y});
+            }
+            best = pts; bestArea = area;
+          }
+        }
+        approx.delete(); c.delete();
+      }
+      contours.delete(); hierarchy.delete(); kernel.delete();
+      gray.delete(); blur.delete();
+
+      return best; // array {x,y} or null
+    } finally {
+      edges.delete();
+    }
+  }
+
+  function loop(){
+    if (!stream || processing) { return; }
+    anim = requestAnimationFrame(loop);
+    processing = true;
+
+    const w = els.view.width, h = els.view.height;
+    vCtx.drawImage(els.video, 0, 0, w, h);
+
+    // Read into OpenCV Mat
+    let src = new cv.Mat(h, w, cv.CV_8UC4);
+    let imgData = vCtx.getImageData(0,0,w,h);
+    src.data.set(imgData.data);
+
+    // Detect quad
+    let quad = null;
+    try {
+      quad = detectQuadFromFrame(src);
+    } catch(e){
+      console.warn('detect error', e);
+    }
+
+    // Overlay draw
+    vCtx.putImageData(imgData, 0, 0);
+    if (quad && quad.length === 4) {
+      bestQuad = quad;
+      const q = orderQuad(quad);
+      vCtx.lineWidth = 3;
+      vCtx.setLineDash([10,6]);
+      vCtx.strokeStyle = 'rgba(255,213,74,0.95)';
+      vCtx.fillStyle = 'rgba(255,213,74,0.12)';
+      vCtx.beginPath();
+      vCtx.moveTo(q[0].x, q[0].y);
+      vCtx.lineTo(q[1].x, q[1].y);
+      vCtx.lineTo(q[2].x, q[2].y);
+      vCtx.lineTo(q[3].x, q[3].y);
+      vCtx.closePath();
+      vCtx.stroke();
+      vCtx.setLineDash([]);
+      vCtx.fill();
+
+      els.callout.classList.add('hidden');
+      log('Document detected. Tap “Scan” to capture.');
+    } else {
+      log('Looking for document…');
+      els.callout.classList.remove('hidden');
+    }
+
+    src.delete();
+    processing = false;
+  }
+
+  // Warp + enhance into result canvas
+  function scanNow(){
+    if (!bestQuad) {
+      log('No document detected yet — hold steady.');
+      return;
+    }
+    const w = els.view.width, h = els.view.height;
+    const src = cv.imread(els.view);
+    const q = orderQuad(bestQuad);
+
+    // destination size heuristic: keep aspect by long edge
+    const widthA = Math.hypot(q[2].x - q[3].x, q[2].y - q[3].y);
+    const widthB = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
+    const maxW = Math.max(widthA, widthB);
+
+    const heightA = Math.hypot(q[1].x - q[2].x, q[1].y - q[2].y);
+    const heightB = Math.hypot(q[0].x - q[3].x, q[0].y - q[3].y);
+    const maxH = Math.max(heightA, heightB);
+
+    const dstW = Math.round(maxW);
+    const dstH = Math.round(maxH);
+
+    const srcTri = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
+      q[0].x, q[0].y,
+      q[1].x, q[1].y,
+      q[2].x, q[2].y,
+      q[3].x, q[3].y
+    ]));
+    const dstTri = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
+      0,0, dstW,0, dstW,dstH, 0,dstH
+    ]));
+
+    const M = cv.getPerspectiveTransform(srcTri, dstTri);
+    let warped = new cv.Mat();
+    cv.warpPerspective(src, warped, M, new cv.Size(dstW, dstH), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+
+    // Enhance: grayscale + mild blur + adaptive threshold to mimic “scan”
+    let gray = new cv.Mat();
+    cv.cvtColor(warped, gray, cv.COLOR_RGBA2GRAY);
+    let blur = new cv.Mat();
+    cv.GaussianBlur(gray, blur, new cv.Size(3,3), 0);
+
+    let bin = new cv.Mat();
+    cv.adaptiveThreshold(
+      blur, bin, 255,
+      cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+      cv.THRESH_BINARY, 35, 10
+    );
+
+    // Draw to canvases
+    cv.imshow(els.result, warped);
+    cv.imshow(els.binary, bin);
+
+    els.btnDownload.disabled = false;
+    log('Scanned.');
+    // cleanup
+    src.delete(); warped.delete(); gray.delete(); blur.delete(); bin.delete(); M.delete(); srcTri.delete(); dstTri.delete();
+  }
+
+  function downloadPNG(){
+    const url = els.result.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `scan-${Date.now()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // Bind UI
+  els.btnStart.addEventListener('click', startCamera, { passive: true });
+  els.btnStop.addEventListener('click', stopCamera, { passive: true });
+  els.btnScan.addEventListener('click', scanNow, { passive: true });
+  els.btnDownload.addEventListener('click', downloadPNG, { passive: true });
+  els.btnTorch.addEventListener('click', () => setTorch(!torchOn), { passive: true });
+
+  // OpenCV init gate
+  if (window.cv && cv.getBuildInformation) {
+    cv['onRuntimeInitialized'] = () => { ready = true; log('OpenCV ready. Click “Start Camera”.'); };
+  } else {
+    // Fallback guard (should be redundant because we loaded script above)
+    const interval = setInterval(() => {
+      if (window.cv && cv.getBuildInformation) {
+        clearInterval(interval);
+        cv['onRuntimeInitialized'] = () => { ready = true; log('OpenCV ready. Click “Start Camera”.'); };
+      }
+    }, 50);
+  }
+
+  // Autostart if permission already granted (desktop)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && stream && !anim) loop();
+  });
+})();
+</script>
+</body>
 </html>
