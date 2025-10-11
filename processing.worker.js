@@ -240,7 +240,10 @@ function sauvola(gray, windowSize = 25, k = 0.5, r = 128) {
   const mean = new cv.Mat();
   const sqMean = new cv.Mat();
   cv.boxFilter(grayF, mean, cv.CV_32F, size);
-  cv.sqrBoxFilter(grayF, sqMean, cv.CV_32F, size);
+  const squared = new cv.Mat();
+  cv.multiply(grayF, grayF, squared);
+  cv.boxFilter(squared, sqMean, cv.CV_32F, size);
+  squared.delete();
   const dst = new cv.Mat(gray.rows, gray.cols, cv.CV_8UC1);
   const srcData = grayF.data32F;
   const meanData = mean.data32F;

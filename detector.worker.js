@@ -324,7 +324,7 @@ async function processFrame(imageData) {
 
   const adaptive = new cv.Mat();
   const blockSize = ensureOdd(Math.min(dw, dh) / 10, 31);
-  cv.adaptiveThreshold(blur, adaptive, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, blockSize, 2);
+  cv.adaptiveThreshold(blur, adaptive, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, blockSize, 2);
 
   const adaptiveInv = new cv.Mat();
   cv.bitwise_not(adaptive, adaptiveInv);
