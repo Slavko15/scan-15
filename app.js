@@ -9,6 +9,7 @@
   const DOWNSCALE = 0.75;             // detect on 75% size (speed vs accuracy)
   const MIN_DOC_AREA_RATIO = 0.08;    // minimum area ratio vs detection canvas
   const MIN_RECT_FILL_RATIO = 0.65;   // contour should almost fill its bounding rect
+  const DETECT_POLYGON_SIDES = 4;     // default to quadrilateral (document shape)
   const MIN_DOC_BRIGHTNESS = 150;     // require bright interior (white-ish paper)
   const USE_A4_OUTPUT = true;         // true = warp to fixed A4 size; false = auto from quad
   const A4 = { w: 2480, h: 3508 };    // ~300 DPI A4
@@ -149,7 +150,7 @@
     const pointEls = els.detectPoints;
     if (!overlay || !polygon || !pointEls?.length) return;
 
-    if (!points || points.length !== 4) {
+    if (!points || points.length !== DETECT_POLYGON_SIDES) {
       overlay.classList.remove('visible');
       polygon.setAttribute('points', '');
       pointEls.forEach(pt => {
@@ -317,7 +318,7 @@
         const approx = new cv.Mat();
         cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
         let keepApprox = false;
-        if (approx.rows === 4) {
+        if (approx.rows === DETECT_POLYGON_SIDES) {
           sawQuad = true;
           const area = cv.contourArea(approx);
           const areaRatio = area / (dw * dh);
@@ -369,7 +370,7 @@
       if (best) {
         const scaleX = W/dw, scaleY = H/dh;
         const pts = [];
-        for (let r=0;r<4;r++){ const x = best.intPtr(r,0)[0]*scaleX; const y = best.intPtr(r,0)[1]*scaleY; pts.push({x,y}); }
+        for (let r=0;r<DETECT_POLYGON_SIDES;r++){ const x = best.intPtr(r,0)[0]*scaleX; const y = best.intPtr(r,0)[1]*scaleY; pts.push({x,y}); }
         best.delete();
         const ordered = orderQuad(pts);
         bestQuad = ordered;
@@ -377,7 +378,7 @@
 
         vCtx.beginPath();
         vCtx.moveTo(ordered[0].x, ordered[0].y);
-        for (let i=1;i<4;i++) vCtx.lineTo(ordered[i].x, ordered[i].y);
+        for (let i=1;i<DETECT_POLYGON_SIDES;i++) vCtx.lineTo(ordered[i].x, ordered[i].y);
         vCtx.closePath(); vCtx.stroke();
 
         lastWarpOK = true; // we have a valid quad for capture
@@ -398,6 +399,7 @@
   }
 
   function orderQuad(pts) {
+    if (!Array.isArray(pts) || pts.length !== DETECT_POLYGON_SIDES) return pts;
     const sum = pts.map(p=>p.x+p.y), diff = pts.map(p=>p.x-p.y);
     const tl = pts[sum.indexOf(Math.min(...sum))];
     const br = pts[sum.indexOf(Math.max(...sum))];
@@ -407,7 +409,7 @@
   }
 
   async function captureAndCrop() {
-    if (!bestQuad) {
+    if (!bestQuad || bestQuad.length !== DETECT_POLYGON_SIDES) {
       const baseMessage = 'No document detected — hold steady.';
       flashStatus(baseMessage);
       const debugDetails = formatDetectionDiagnostics(lastDetectDiagnostics);
