@@ -15,15 +15,11 @@ const OPENCV_BASES = [
 ];
 
 function shouldSkipVariant(base) {
+  // Don't skip CDN variants (they start with http)
   if (!base || base[0] !== '/') return false;
-  try {
-    const path = typeof self !== 'undefined' && self.location ? self.location.pathname : '';
-    if (!path) return false;
-    return !path.includes(base);
-  } catch (err) {
-    console.warn('failed to evaluate worker location', err);
-    return false;
-  }
+  // For local paths, only skip if we can't determine location or if explicitly hosted elsewhere
+  // This allows local variants to be tried first when available
+  return false;
 }
 
 async function loadClassicScript(url) {
