@@ -2,42 +2,31 @@
 
 Web-based receipt scanner prototype powered by OpenCV.js.
 
+## Features
+
+- Real-time document/receipt detection using OpenCV.js
+- Automatic perspective correction and cropping
+- Black & white or color output modes
+- Manual corner adjustment for fine-tuning
+- Torch/flashlight support for mobile devices
+- Export as JPEG or PNG
+
 ## Development
 
 1. Serve the static files in this directory (e.g. with `npx serve .`) and open `index.html` in a modern browser.
 2. Ensure camera permissions are granted to allow live capture.
 
-## Testing
+## Usage
 
-### Geometry-focused unit tests
+1. Click "Start camera" to begin
+2. Point your camera at a receipt or document
+3. The app will automatically detect the document boundaries (shown in yellow)
+4. Click "Capture & crop" when ready
+5. Download the processed image
 
-```bash
-npm test
-```
+## Technical Details
 
-### Scanner regression suite
-
-Install Node.js dependencies first:
-
-```bash
-npm install
-```
-
-Run the Node.js-based scanner regression suite with:
-
-```bash
-npm run test:scanner
-```
-
-This suite includes an optional camera pipeline regression that dynamically imports Playwright. If Playwright is not installed, the test will be skipped automatically. To exercise the full pipeline, install Playwright manually:
-
-```bash
-npm install --save-dev playwright
-npx playwright install
-```
-
-For CI environments, use the stricter variant:
-
-```bash
-npm run test:scanner:ci
-```
+- Uses OpenCV.js for image processing and contour detection
+- Runs detection in a Web Worker for better performance
+- Supports SIMD-accelerated OpenCV builds when available
+- Falls back to CDN-hosted OpenCV if local builds are unavailable

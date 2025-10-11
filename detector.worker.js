@@ -109,9 +109,6 @@ const state = {
   previewCanvas: null,
   previewCtx: null,
   cvReady: null,
-  tfReady: null,
-  ortReady: null,
-  mlProvider: 'none',
 };
 
 self.addEventListener('message', async (event) => {
@@ -236,106 +233,6 @@ function ensureCV() {
   return state.cvReady;
 }
 
-function ensureTF() {
-  if (state.tfReady) return state.tfReady;
-  state.tfReady = (async () => {
-    try {
-      await loadClassicScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js');
-      if (self.tf?.setBackend) {
-        try {
-          await tf.setBackend('webgpu');
-        } catch (err) {
-          try {
-            await tf.setBackend('webgl');
-          } catch (err2) {
-            await tf.setBackend('cpu');
-          }
-        }
-        await tf.ready();
-        state.mlProvider = 'tfjs';
-        return true;
-      }
-    } catch (err) {
-      console.warn('tfjs load failed', err);
-    }
-    return false;
-  })();
-  return state.tfReady;
-}
-
-function ensureORT() {
-  if (state.ortReady) return state.ortReady;
-  state.ortReady = (async () => {
-    try {
-      await loadClassicScript('https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.webgpu.min.js');
-      if (self.ort?.env) {
-        try {
-          if (self.navigator?.gpu) {
-            await ort.initWasm();
-            ort.env.webgpu.powerPreference = 'high-performance';
-          }
-          ort.env.wasm.simd = true;
-        } catch (err) {
-          console.warn('onnx runtime config failed', err);
-        }
-        state.mlProvider = 'onnx';
-        return true;
-      }
-    } catch (err) {
-      console.warn('onnx runtime load failed', err);
-    }
-    return false;
-  })();
-  return state.ortReady;
-}
-
-async function runMLPrior(gray) {
-  if (state.mlProvider === 'onnx') {
-    const onnxMat = runOnnxPrior(gray);
-    if (onnxMat) return onnxMat;
-  }
-  const rows = gray.rows;
-  const cols = gray.cols;
-  if (!(await ensureTF())) return null;
-  if (!self.tf) return null;
-  try {
-    const heatTensor = tf.tidy(() => {
-      const tensor = tf.tensor(gray.data, [1, rows, cols, 1], 'float32');
-      const normalized = tensor.div(255);
-      const sobel = tf.image.sobelEdges(normalized);
-      const grad = sobel.square().sum(-1).sqrt();
-      const pooled = tf.avgPool(grad, [3, 3], [1, 1], 'same');
-      return pooled.squeeze();
-    });
-    const scaled = tf.tidy(() => heatTensor.mul(12).tanh().add(1).div(2).mul(255));
-    const data = scaled.dataSync();
-    const mat = new cv.Mat(rows, cols, cv.CV_8UC1);
-    mat.data.set(data);
-    heatTensor.dispose();
-    scaled.dispose();
-    return mat;
-  } catch (err) {
-    console.warn('tf prior failed', err);
-    return null;
-  }
-}
-
-function runOnnxPrior(gray) {
-  try {
-    const harris = new cv.Mat();
-    cv.cornerHarris(gray, harris, 2, 3, 0.04);
-    const norm = new cv.Mat();
-    cv.normalize(harris, norm, 0, 255, cv.NORM_MINMAX, cv.CV_32FC1);
-    const out = new cv.Mat();
-    norm.convertTo(out, cv.CV_8UC1);
-    harris.delete();
-    norm.delete();
-    return out;
-  } catch (err) {
-    console.warn('onnx prior fallback failed', err);
-    return null;
-  }
-}
 
 function computeMedian(mat) {
   const hist = new Uint32Array(256);
@@ -357,15 +254,6 @@ function ensureOdd(value, max = 15) {
 }
 
 async function processFrame(imageData) {
-  if (state.mlProvider === 'none') {
-    const ortLoaded = await ensureORT();
-    if (!ortLoaded) {
-      const tfLoaded = await ensureTF();
-      if (!tfLoaded) {
-        state.mlProvider = 'disabled';
-      }
-    }
-  }
   const { downscale, receiptMode, canvasSize } = state.config;
   const src = cv.matFromImageData(imageData);
   const W = src.cols;
@@ -419,14 +307,6 @@ async function processFrame(imageData) {
 
   const fused = new cv.Mat();
   cv.addWeighted(edges, weight, adaptiveInv, 1 - weight, 0, fused);
-
-  if (state.mlProvider !== 'disabled') {
-    const mlMat = await runMLPrior(gray);
-    if (mlMat) {
-      cv.max(fused, mlMat, fused);
-      mlMat.delete();
-    }
-  }
 
   const contours = new cv.MatVector();
   const hierarchy = new cv.Mat();
