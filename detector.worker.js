@@ -17,24 +17,26 @@ const OPENCV_BASES = [
 function shouldSkipVariant(base) {
   // Never skip CDN variants (they start with http/https)
   if (!base || base[0] !== '/') return false;
-  
+  if (self.crossOriginIsolated) return false;
+
   // For local paths, check if we're in an environment where they'd be available
   try {
     const location = self.location;
     if (!location) return true; // Skip if we can't determine location
-    
+
     const hostname = location.hostname;
-    const isLocalDev = hostname === 'localhost' || 
-                       hostname === '127.0.0.1' || 
+    if (!hostname) return true;
+    const isLocalDev = hostname === 'localhost' ||
+                       hostname === '127.0.0.1' ||
                        hostname.startsWith('192.168.') ||
                        hostname.startsWith('10.') ||
                        hostname.endsWith('.local');
-    
-    // Only try local paths in development environments
+
+    // Only try local paths in development environments unless isolation requires same-origin assets
     return !isLocalDev;
   } catch (err) {
     console.warn('failed to evaluate worker location', err);
-    return true; // Skip local variants if we can't determine environment
+    return !self.crossOriginIsolated; // Prefer local variants when isolation is required
   }
 }
 
