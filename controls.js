@@ -34,6 +34,7 @@ const DEFAULT_STATE = {
     epsilon: 3,
     minArea: 0.008,
     requireConvex: true,
+    onlyQuads: true,
     aspectTolerance: 0.35,
     rectangularity: 0.72,
     perspectiveWeight: 0.45,
@@ -287,6 +288,11 @@ const CONTROL_DEFS = [
       {
         id: "requireConvex",
         label: "Quad convexity check",
+        type: "toggle"
+      },
+      {
+        id: "onlyQuads",
+        label: "Require 4-point polygons",
         type: "toggle"
       },
       {
