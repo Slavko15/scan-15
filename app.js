@@ -56,25 +56,40 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
     { base: '/opencv-simd/', script: 'opencv-simd-mt.js', label: 'simd+threads' },
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
     { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0/build/', script: 'opencv.js', label: 'cdn' },
+    { base: 'https://unpkg.com/@techstark/opencv-js@4.9.0/dist/', script: 'opencv.js', label: 'unpkg' },
     { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js', label: 'baseline' },
   ];
 
   function shouldSkipVariant(base) {
+    // Never skip CDN variants (they start with http/https)
     if (!base || base[0] !== '/') return false;
+    
     if (typeof window === 'undefined') return true;
+    
+    // Always try cross-origin isolated environments
     if (window.crossOriginIsolated) return false;
+    
+    // For local paths, be more permissive in trying them
     try {
       const { hostname } = window.location || {};
-      if (!hostname) return true;
+      // If we can't determine location, try the variant anyway (more permissive)
+      if (!hostname) return false;
+      
       const isLocalDev = hostname === 'localhost'
         || hostname === '127.0.0.1'
         || hostname.startsWith('192.168.')
         || hostname.startsWith('10.')
         || hostname.endsWith('.local');
-      return !isLocalDev;
+      
+      // Skip local paths only in clearly remote environments
+      if (isLocalDev) return false; // Always try in local dev
+      
+      // For remote environments, skip local paths (they won't exist)
+      return true;
     } catch (err) {
       console.warn('failed to evaluate window location', err);
-      return true;
+      // On error, try the variant (more permissive)
+      return false;
     }
   }
 
@@ -277,45 +292,89 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
   }
 
   async function loadOpenCV(onReady) {
-    for (const variant of OPENCV_BASES) {
+    const errors = [];
+    
+    for (let i = 0; i < OPENCV_BASES.length; i++) {
+      const variant = OPENCV_BASES[i];
+      const variantLabel = `${variant.base}${variant.script}`;
+      
       if (shouldSkipVariant(variant.base)) {
+        console.log(`[Main] Skipping variant ${i + 1}/${OPENCV_BASES.length}: ${variant.label} (environment check)`);
         continue;
       }
+      
+      console.log(`[Main] Trying variant ${i + 1}/${OPENCV_BASES.length}: ${variant.label}`);
+      
       try {
         await new Promise((resolve, reject) => {
+          // Check if OpenCV is already loaded
           if (window.cv && cv.getBuildInformation) {
+            console.log('[Main] OpenCV already loaded');
             resolve();
             return;
           }
+          
+          // Set up Module configuration
           window.Module = {
             locateFile: (path) => `${variant.base}${path}`,
             mainScriptUrlOrBlob: `${variant.base}${variant.script}`,
-            onRuntimeInitialized() { resolve(); },
+            onRuntimeInitialized() { 
+              console.log(`[Main] OpenCV initialized successfully from ${variant.label}`);
+              resolve(); 
+            },
           };
+          
           const script = document.createElement('script');
           script.src = `${variant.base}${variant.script}`;
           script.async = true;
+          
           if (/^https?:\/\//.test(variant.base)) {
             script.crossOrigin = 'anonymous';
           }
-          script.onerror = () => {
+          
+          script.onerror = (event) => {
             script.remove();
-            reject(new Error(`Failed to load ${variant.script}`));
+            reject(new Error(`Failed to load ${variant.script}: Script error`));
           };
+          
+          script.onload = () => {
+            console.log(`[Main] Script loaded: ${variant.label}`);
+          };
+          
           document.head.appendChild(script);
+          
+          // Add timeout to prevent hanging
+          setTimeout(() => {
+            if (!window.cv || !cv.getBuildInformation) {
+              reject(new Error(`Timeout loading ${variant.script}`));
+            }
+          }, 15000);
         });
+        
+        // Success!
         state.hasSIMD = Boolean(variant?.label?.includes('simd'));
+        console.log(`[Main] OpenCV loaded successfully: ${variant.label}`);
         logEvent('opencv-ready', { variant: variant.label });
         if (typeof onReady === 'function') onReady();
         return;
       } catch (err) {
+        const errorMsg = err?.message || String(err);
+        errors.push({ variant: variant.label, error: errorMsg });
+        
+        // Clean up failed module
         if (typeof window !== 'undefined') {
           delete window.Module;
         }
-        logEvent('opencv-variant-failed', { variant: variant.label, error: err?.message });
+        
+        console.error(`[Main] Variant ${i + 1}/${OPENCV_BASES.length} failed: ${variant.label}`, errorMsg);
+        logEvent('opencv-variant-failed', { variant: variant.label, error: errorMsg });
       }
     }
-    throw new Error('Unable to load OpenCV.js');
+    
+    // All variants failed - provide detailed error
+    console.error('[Main] All OpenCV variants failed:', errors);
+    const errorDetails = errors.map((e, i) => `\n  ${i + 1}. ${e.variant}: ${e.error}`).join('');
+    throw new Error(`Unable to load OpenCV.js. Attempted ${errors.length} variant(s):${errorDetails}`);
   }
 
   function ensureDetectorWorker() {
