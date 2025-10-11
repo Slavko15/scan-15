@@ -1,13 +1,79 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>Document Scanner</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="stylesheet" href="styles.css" />
-</head>
-<body>
-  <div id="scanner-root"></div>
-  <script src="app.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <title>Document Scanner Tuning UI</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <main class="workspace" aria-live="polite">
+        <section class="preview">
+          <div class="preview-header">
+            <h1>Live Scanner</h1>
+            <div class="preview-tools">
+              <button id="torchToggle" class="action-btn" type="button" hidden>Toggle Torch</button>
+              <div class="preview-stats" id="runtimeStats" role="status"></div>
+            </div>
+          </div>
+          <div class="preview-stage">
+            <div class="camera-wrapper">
+              <video id="camera" autoplay playsinline muted></video>
+              <canvas id="overlayCanvas" class="overlay-canvas" aria-hidden="true"></canvas>
+              <svg id="overlaySvg" class="overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <g id="overlayContours" class="overlay-contours"></g>
+                <g id="overlayCandidates" class="overlay-candidates"></g>
+                <polygon id="overlayBestQuad" class="overlay-best" points=""></polygon>
+              </svg>
+            </div>
+            <div class="preview-footer">
+              <div class="constraint-info" id="constraintInfo"></div>
+              <div class="frame-info" id="frameInfo"></div>
+            </div>
+          </div>
+        </section>
+        <section class="debug">
+          <header class="debug-header">
+            <div class="debug-select">
+              <label for="debugViewA">View A</label>
+              <select id="debugViewA" class="debug-view-select"></select>
+            </div>
+            <div class="debug-select">
+              <label for="debugViewB">View B</label>
+              <select id="debugViewB" class="debug-view-select"></select>
+            </div>
+            <button id="exportFrameBtn" class="action-btn" type="button">Export Current Frame</button>
+          </header>
+          <div class="debug-canvases">
+            <canvas id="debugCanvasA"></canvas>
+            <canvas id="debugCanvasB"></canvas>
+          </div>
+          <footer class="debug-footer">
+            <div class="stage-times" id="stageTimes"></div>
+          </footer>
+        </section>
+      </main>
+      <aside id="controlSheet" class="control-sheet" data-open="false">
+        <header class="control-header">
+          <div class="control-title">
+            <h2>Detection Controls</h2>
+            <button id="toggleSheet" class="sheet-toggle" type="button" aria-expanded="false" aria-controls="controlSheet">▲</button>
+          </div>
+          <div class="preset-row" id="presetRow"></div>
+          <div class="control-actions">
+            <button id="resetControls" type="button" class="action-btn">Reset</button>
+            <button id="savePreset" type="button" class="action-btn">Save Preset</button>
+            <label class="action-btn file-btn">
+              Load Preset
+              <input id="loadPreset" type="file" accept="application/json" hidden />
+            </label>
+            <button id="exportSettings" type="button" class="action-btn">Export Settings</button>
+          </div>
+        </header>
+        <div id="controlsContainer" class="controls-container" tabindex="0"></div>
+      </aside>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
 </html>
