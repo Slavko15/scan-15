@@ -37,6 +37,13 @@ const adjustCanvas = document.getElementById("adjustCanvas");
 const adjustCtx = adjustCanvas.getContext("2d");
 const adjustHandleContainer = document.getElementById("adjustHandles");
 const adjustHandles = document.querySelectorAll("#adjustHandles .handle");
+const filterButtons = document.querySelectorAll("#filterBar [data-filter]");
+const FILTER_MODES = {
+  BLACK_WHITE: "blackWhite",
+  GRAYSCALE: "grayscale",
+  COLOR: "color",
+  PHOTO: "photo"
+};
 if (adjustHandleContainer) {
   adjustHandleContainer.setAttribute("aria-hidden", "true");
   adjustHandleContainer.dataset.interactive = "false";
@@ -72,6 +79,7 @@ let liveMode = true;
 let dropDepth = 0;
 let cvLoadPromise = null;
 let toastTimeoutId = null;
+let currentFilterMode = FILTER_MODES.BLACK_WHITE;
 
 const processCanvas = document.createElement("canvas");
 const processCtx = processCanvas.getContext("2d", { willReadFrequently: true });
@@ -574,7 +582,30 @@ function drawPreview(mat) {
   cv.imshow(previewCanvas, mat);
 }
 
-function enhanceScan(src) {
+function updateFilterButtons() {
+  if (!filterButtons?.length) return;
+  filterButtons.forEach((btn) => {
+    const active = btn.dataset.filter === currentFilterMode;
+    btn.dataset.active = active ? "true" : "false";
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+function setFilterMode(mode) {
+  if (!mode || currentFilterMode === mode) {
+    updateFilterButtons();
+    return;
+  }
+  const values = Object.values(FILTER_MODES);
+  if (!values.includes(mode)) return;
+  currentFilterMode = mode;
+  updateFilterButtons();
+  if (previewScreen?.dataset.active === "true") {
+    renderPreview();
+  }
+}
+
+function applyBlackWhiteFilter(src) {
   const gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
 
@@ -614,6 +645,77 @@ function enhanceScan(src) {
   cleaned.delete();
 
   return result;
+}
+
+function applyGrayscaleFilter(src) {
+  const gray = new cv.Mat();
+  cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
+
+  const enhanced = new cv.Mat();
+  if (typeof cv.createCLAHE === "function") {
+    const clahe = cv.createCLAHE(2.0, new cv.Size(8, 8));
+    clahe.apply(gray, enhanced);
+    clahe.delete();
+  } else {
+    cv.equalizeHist(gray, enhanced);
+  }
+
+  const smoothed = new cv.Mat();
+  cv.bilateralFilter(enhanced, smoothed, 7, 50, 50, cv.BORDER_DEFAULT);
+
+  const result = new cv.Mat();
+  cv.cvtColor(smoothed, result, cv.COLOR_GRAY2RGBA, 0);
+
+  gray.delete();
+  enhanced.delete();
+  smoothed.delete();
+
+  return result;
+}
+
+function applyPhotoFilter(src) {
+  const result = src.clone();
+
+  const smooth = new cv.Mat();
+  cv.bilateralFilter(result, smooth, 9, 75, 75, cv.BORDER_DEFAULT);
+  cv.addWeighted(result, 1.1, smooth, -0.1, 0, result);
+  smooth.delete();
+
+  const ycrcb = new cv.Mat();
+  cv.cvtColor(result, ycrcb, cv.COLOR_RGBA2YCrCb, 0);
+  const channels = new cv.MatVector();
+  cv.split(ycrcb, channels);
+  const y = channels.get(0);
+  if (typeof cv.createCLAHE === "function") {
+    const clahe = cv.createCLAHE(2.0, new cv.Size(8, 8));
+    clahe.apply(y, y);
+    clahe.delete();
+  } else {
+    cv.equalizeHist(y, y);
+  }
+  channels.set(0, y);
+  cv.merge(channels, ycrcb);
+  cv.cvtColor(ycrcb, result, cv.COLOR_YCrCb2RGBA, 0);
+
+  y.delete();
+  channels.delete();
+  ycrcb.delete();
+
+  return result;
+}
+
+function applyFilterForMode(src, mode) {
+  switch (mode) {
+    case FILTER_MODES.COLOR:
+      return src.clone();
+    case FILTER_MODES.GRAYSCALE:
+      return applyGrayscaleFilter(src);
+    case FILTER_MODES.PHOTO:
+      return applyPhotoFilter(src);
+    case FILTER_MODES.BLACK_WHITE:
+    default:
+      return applyBlackWhiteFilter(src);
+  }
 }
 
 function computeWarpSize(quad) {
@@ -678,11 +780,11 @@ function renderPreview() {
   const quad = cloneQuad(currentQuad);
   const src = cv.matFromImageData(captureData.imageData);
   const warped = warpPerspective(src, quad);
-  const enhanced = enhanceScan(warped);
-  drawPreview(enhanced);
+  const filtered = applyFilterForMode(warped, currentFilterMode);
+  drawPreview(filtered);
   src.delete();
   warped.delete();
-  enhanced.delete();
+  filtered.delete();
 }
 
 function openPreview() {
@@ -871,6 +973,16 @@ function handleResize() {
 }
 
 window.addEventListener("resize", handleResize);
+
+filterButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    const mode = button.dataset.filter;
+    if (mode) {
+      setFilterMode(mode);
+    }
+  });
+});
+updateFilterButtons();
 
 captureBtn?.addEventListener("click", openPreview);
 torchBtn?.addEventListener("click", toggleTorch);
