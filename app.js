@@ -11,7 +11,8 @@ import {
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
     { base: 'https://docs.opencv.org/4.5.2/', script: 'opencv.js', label: 'docs-cdn' },
     { base: 'https://cdn.jsdelivr.net/npm/opencv.js@1.2.1/dist/', script: 'opencv.js', label: 'jsdelivr' },
-    { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.0/dist/', script: 'opencv.js', label: 'techstark' },
+    { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.5/dist/', script: 'opencv.js', label: 'techstark' },
+    { base: 'https://unpkg.com/opencv.js@1.2.1/dist/', script: 'opencv.js', label: 'unpkg' },
   ];
 
   function shouldSkipVariant(base) {

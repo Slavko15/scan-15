@@ -3,7 +3,8 @@ const OPENCV_BASES = [
   { base: '/opencv-simd/', script: 'opencv-simd.js' },
   { base: 'https://docs.opencv.org/4.5.2/', script: 'opencv.js' },
   { base: 'https://cdn.jsdelivr.net/npm/opencv.js@1.2.1/dist/', script: 'opencv.js' },
-  { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.0/dist/', script: 'opencv.js' },
+  { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.5/dist/', script: 'opencv.js' },
+  { base: 'https://unpkg.com/opencv.js@1.2.1/dist/', script: 'opencv.js' },
 ];
 
 function shouldSkipVariant(base) {
