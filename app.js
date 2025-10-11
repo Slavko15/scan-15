@@ -576,16 +576,43 @@ function drawPreview(mat) {
 
 function enhanceScan(src) {
   const gray = new cv.Mat();
-  const blur = new cv.Mat();
-  const eq = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
-  cv.bilateralFilter(gray, blur, 9, 75, 75, cv.BORDER_DEFAULT);
-  cv.equalizeHist(blur, eq);
+
+  const normalized = new cv.Mat();
+  if (typeof cv.createCLAHE === "function") {
+    const clahe = cv.createCLAHE(2.0, new cv.Size(8, 8));
+    clahe.apply(gray, normalized);
+    clahe.delete();
+  } else {
+    cv.equalizeHist(gray, normalized);
+  }
+
+  const blurred = new cv.Mat();
+  cv.GaussianBlur(normalized, blurred, new cv.Size(3, 3), 0, 0, cv.BORDER_REPLICATE);
+
+  const binary = new cv.Mat();
+  cv.adaptiveThreshold(
+    blurred,
+    binary,
+    255,
+    cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+    cv.THRESH_BINARY,
+    15,
+    4
+  );
+
+  const cleaned = new cv.Mat();
+  cv.medianBlur(binary, cleaned, 3);
+
   const result = new cv.Mat();
-  cv.cvtColor(eq, result, cv.COLOR_GRAY2RGBA, 0);
+  cv.cvtColor(cleaned, result, cv.COLOR_GRAY2RGBA, 0);
+
   gray.delete();
-  blur.delete();
-  eq.delete();
+  normalized.delete();
+  blurred.delete();
+  binary.delete();
+  cleaned.delete();
+
   return result;
 }
 
