@@ -5,11 +5,11 @@
   const OPENCV_CDN = "https://docs.opencv.org/4.x/"; // serves opencv.js + opencv.wasm
   const VIDEO_W = 1920;               // request high-res preview
   const VIDEO_H = 1080;
-  const PROCESS_EVERY_MS = 150;       // detection loop throttle
+  const PROCESS_EVERY_MS = 90;        // detection loop throttle
   const DOWNSCALE = 0.75;             // detect on 75% size (speed vs accuracy)
-  const MIN_DOC_AREA_RATIO = 0.12;    // minimum area ratio vs detection canvas
-  const MIN_RECT_FILL_RATIO = 0.72;   // contour should almost fill its bounding rect
-  const MIN_DOC_BRIGHTNESS = 165;     // require bright interior (white-ish paper)
+  const MIN_DOC_AREA_RATIO = 0.08;    // minimum area ratio vs detection canvas
+  const MIN_RECT_FILL_RATIO = 0.65;   // contour should almost fill its bounding rect
+  const MIN_DOC_BRIGHTNESS = 150;     // require bright interior (white-ish paper)
   const USE_A4_OUTPUT = true;         // true = warp to fixed A4 size; false = auto from quad
   const A4 = { w: 2480, h: 3508 };    // ~300 DPI A4
   const AUTO_SCALE = 1.5;             // upscale factor if not using A4
