@@ -22,6 +22,8 @@ const galleryBtn = document.getElementById("galleryBtn");
 const galleryInput = document.getElementById("galleryInput");
 const closeBtn = document.getElementById("closeBtn");
 const toastEl = document.getElementById("toast");
+const stageEl = document.querySelector(".stage");
+const dropZone = document.getElementById("uploadDropZone");
 if (torchBtn) {
   torchBtn.hidden = true;
   torchBtn.dataset.active = "false";
@@ -67,6 +69,9 @@ let captureData = null;
 let adjustActive = false;
 let pointerState = null;
 let liveMode = true;
+let dropDepth = 0;
+let cvLoadPromise = null;
+let toastTimeoutId = null;
 
 const processCanvas = document.createElement("canvas");
 const processCtx = processCanvas.getContext("2d", { willReadFrequently: true });
@@ -79,25 +84,118 @@ function vibrate(ms) {
 
 function showToast(message, duration = 2000) {
   if (!toastEl) return;
+  if (toastTimeoutId) {
+    window.clearTimeout(toastTimeoutId);
+    toastTimeoutId = null;
+  }
   toastEl.textContent = message;
   toastEl.classList.add("visible");
   toastEl.setAttribute("aria-hidden", "false");
-  window.setTimeout(() => {
+  toastTimeoutId = window.setTimeout(() => {
     toastEl?.classList.remove("visible");
     toastEl?.setAttribute("aria-hidden", "true");
+    toastTimeoutId = null;
   }, duration);
 }
 
 toastEl?.addEventListener("click", () => {
   toastEl.classList.remove("visible");
   toastEl.setAttribute("aria-hidden", "true");
+  if (toastTimeoutId) {
+    window.clearTimeout(toastTimeoutId);
+    toastTimeoutId = null;
+  }
 });
+
+function setDropZoneActive(active) {
+  if (!dropZone) return;
+  dropZone.dataset.active = active ? "true" : "false";
+  dropZone.setAttribute("aria-hidden", active ? "false" : "true");
+}
+
+function hasFileTransfer(event) {
+  return Array.from(event?.dataTransfer?.types ?? []).includes("Files");
+}
+
+async function handleFileSelection(files, source = "upload") {
+  if (!files?.length) {
+    showToast("No files to import");
+    return;
+  }
+  const list = Array.from(files);
+  const image = list.find((file) => file.type?.startsWith("image/"));
+  if (!image) {
+    showToast("Please choose an image file");
+    return;
+  }
+  try {
+    const sourceLabel =
+      source === "gallery" ? "gallery" : source === "drop" ? "drag-and-drop" : "file picker";
+    showToast(`Loading document from ${sourceLabel}…`, 2200);
+    await ensureCvReady();
+    const dataUrl = await fileToDataUrl(image);
+    await loadImageToPreview(dataUrl, image.name);
+    showToast(`Document ready from ${sourceLabel}`);
+  } catch (err) {
+    console.error(err);
+    showToast("Unable to load image");
+  }
+}
+
+function handleDragEnter(event) {
+  if (!hasFileTransfer(event)) return;
+  event.preventDefault();
+  if (event.currentTarget === dropZone) return;
+  dropDepth += 1;
+  if (dropDepth === 1) {
+    setDropZoneActive(true);
+    showToast("Drop to import document");
+  }
+}
+
+function handleDragLeave(event) {
+  if (!hasFileTransfer(event)) return;
+  if (
+    event.currentTarget === stageEl &&
+    dropZone && event.relatedTarget && dropZone.contains(event.relatedTarget)
+  ) {
+    return;
+  }
+  if (
+    event.currentTarget === dropZone &&
+    stageEl && event.relatedTarget && stageEl.contains(event.relatedTarget)
+  ) {
+    return;
+  }
+  dropDepth = Math.max(0, dropDepth - 1);
+  if (dropDepth === 0) {
+    setDropZoneActive(false);
+  }
+}
+
+function handleDragOver(event) {
+  if (!hasFileTransfer(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+}
+
+async function handleDrop(event) {
+  if (!hasFileTransfer(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const files = event.dataTransfer?.files;
+  dropDepth = 0;
+  setDropZoneActive(false);
+  if (!files?.length) return;
+  await handleFileSelection(files, "drop");
+}
 
 function loadOpenCV() {
   if (window.cv && typeof window.cv.getBuildInformation === "function") {
     return Promise.resolve();
   }
-  return new Promise((resolve, reject) => {
+  if (cvLoadPromise) return cvLoadPromise;
+  cvLoadPromise = new Promise((resolve, reject) => {
     window.Module = {
       locateFile: (path) => (path.endsWith(".wasm") ? `${OPENCV_CDN}${path}` : path),
       onRuntimeInitialized: resolve
@@ -108,6 +206,16 @@ function loadOpenCV() {
     script.onerror = () => reject(new Error("Failed to load OpenCV.js"));
     document.head.appendChild(script);
   });
+  cvLoadPromise.catch(() => {
+    cvLoadPromise = null;
+  });
+  return cvLoadPromise;
+}
+
+async function ensureCvReady() {
+  if (cvReady) return;
+  await loadOpenCV();
+  cvReady = true;
 }
 
 function ensureCanvasSize(canvas, width, height) {
@@ -389,6 +497,7 @@ async function startCamera() {
     videoEl.srcObject = cameraStream;
     videoTrack = cameraStream.getVideoTracks()[0];
     checkTorchSupport();
+    showToast("Camera stream started");
   } catch (err) {
     showToast("Unable to access camera");
     console.error(err);
@@ -406,14 +515,19 @@ function checkTorchSupport() {
 }
 
 async function toggleTorch() {
-  if (!videoTrack) return;
+  if (!videoTrack) {
+    showToast("Torch not available");
+    return;
+  }
   torchEnabled = !torchEnabled;
   try {
     await videoTrack.applyConstraints({ advanced: [{ torch: torchEnabled }] });
     torchBtn.dataset.active = String(torchEnabled);
+    showToast(torchEnabled ? "Torch enabled" : "Torch disabled");
   } catch (err) {
     torchEnabled = false;
     torchBtn.dataset.active = "false";
+    showToast("Unable to toggle torch");
   }
 }
 
@@ -546,12 +660,16 @@ function renderPreview() {
 
 function openPreview() {
   captureData = captureFrame();
-  if (!captureData) return;
+  if (!captureData) {
+    showToast("Unable to capture frame");
+    return;
+  }
   const frozenQuad =
     smoothedQuad ? cloneQuad(smoothedQuad) : currentQuad ? cloneQuad(currentQuad) : null;
   currentQuad = frozenQuad ?? getDefaultQuad(captureData.width, captureData.height);
   renderPreview();
   switchScreen("preview");
+  showToast("Frame captured");
   vibrate(HAPTIC_SHUTTER);
 }
 
@@ -564,6 +682,7 @@ function startAdjustMode() {
   adjustHandleContainer.dataset.interactive = "true";
   adjustBtn.textContent = "Done";
   drawAdjustView();
+  showToast("Adjust corners enabled");
 }
 
 function stopAdjustMode() {
@@ -574,6 +693,7 @@ function stopAdjustMode() {
   adjustHandleContainer.dataset.interactive = "false";
   adjustBtn.textContent = "Adjust corners";
   pointerState = null;
+  showToast("Adjust corners disabled");
 }
 
 function drawAdjustView() {
@@ -672,6 +792,7 @@ function retake() {
   defaultQuadSize = { width: 0, height: 0 };
   lastConfident = false;
   switchScreen("live");
+  showToast("Retake started");
 }
 
 async function saveScan() {
@@ -726,7 +847,14 @@ window.addEventListener("resize", handleResize);
 
 captureBtn?.addEventListener("click", openPreview);
 torchBtn?.addEventListener("click", toggleTorch);
-galleryBtn?.addEventListener("click", () => galleryInput.click());
+galleryBtn?.addEventListener("click", () => {
+  if (!galleryInput) {
+    showToast("Document picker unavailable");
+    return;
+  }
+  showToast("Opening document picker");
+  galleryInput.click();
+});
 retakeBtn?.addEventListener("click", retake);
 adjustBtn?.addEventListener("click", () => {
   if (!adjustActive) startAdjustMode();
@@ -739,11 +867,39 @@ closeBtn?.addEventListener("click", () => {
 });
 
 galleryInput?.addEventListener("change", async (event) => {
-  const file = event.target.files?.[0];
-  if (!file) return;
-  const dataUrl = await fileToDataUrl(file);
-  await loadImageToPreview(dataUrl);
+  const files = event.target.files;
+  if (!files?.length) return;
+  await handleFileSelection(files, "gallery");
   event.target.value = "";
+});
+
+stageEl?.addEventListener("dragenter", handleDragEnter);
+stageEl?.addEventListener("dragleave", handleDragLeave);
+stageEl?.addEventListener("dragover", handleDragOver);
+stageEl?.addEventListener("drop", handleDrop);
+
+dropZone?.addEventListener("dragleave", handleDragLeave);
+dropZone?.addEventListener("dragover", handleDragOver);
+dropZone?.addEventListener("drop", handleDrop);
+
+window.addEventListener("dragover", (event) => {
+  if (hasFileTransfer(event)) {
+    event.preventDefault();
+  }
+});
+
+window.addEventListener("drop", (event) => {
+  if (hasFileTransfer(event)) {
+    event.preventDefault();
+  }
+});
+
+window.addEventListener("dragleave", (event) => {
+  if (!hasFileTransfer(event)) return;
+  if (event.target === document.documentElement || event.target === document.body) {
+    dropDepth = 0;
+    setDropZoneActive(false);
+  }
 });
 
 function fileToDataUrl(file) {
@@ -755,22 +911,33 @@ function fileToDataUrl(file) {
   });
 }
 
-async function loadImageToPreview(src) {
-  const img = new Image();
-  img.onload = async () => {
-    const canvas = document.createElement("canvas");
-    canvas.width = img.width;
-    canvas.height = img.height;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0);
-    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    captureData = { width: canvas.width, height: canvas.height, imageData, canvas };
-    currentQuad = detectQuadForImage(imageData) ?? getDefaultQuad(canvas.width, canvas.height);
-    renderPreview();
-    switchScreen("preview");
-  };
-  img.onerror = () => showToast("Unable to load image");
-  img.src = src;
+async function loadImageToPreview(src, label = "") {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = async () => {
+      try {
+        await ensureCvReady();
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        captureData = { width: canvas.width, height: canvas.height, imageData, canvas };
+        currentQuad =
+          detectQuadForImage(imageData) ?? getDefaultQuad(canvas.width, canvas.height);
+        renderPreview();
+        switchScreen("preview");
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    };
+    img.onerror = () => {
+      reject(new Error(label ? `Unable to load image: ${label}` : "Unable to load image"));
+    };
+    img.src = src;
+  });
 }
 
 function detectQuadForImage(imageData) {
@@ -822,10 +989,11 @@ function dataUrlToBlob(dataUrl) {
 }
 
 async function init() {
-  await loadOpenCV();
-  cvReady = true;
+  showToast("Initializing scanner…", 2000);
+  await ensureCvReady();
   await startCamera();
   animationHandle = requestAnimationFrame(processFrame);
+  showToast("Scanner ready");
 }
 
 function cleanup() {
@@ -835,4 +1003,7 @@ function cleanup() {
 
 window.addEventListener("beforeunload", cleanup);
 
-init().catch((err) => console.error(err));
+init().catch((err) => {
+  console.error(err);
+  showToast("Failed to initialize scanner");
+});
