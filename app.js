@@ -7,6 +7,9 @@
   const VIDEO_H = 1080;
   const PROCESS_EVERY_MS = 150;       // detection loop throttle
   const DOWNSCALE = 0.75;             // detect on 75% size (speed vs accuracy)
+  const MIN_DOC_AREA_RATIO = 0.12;    // minimum area ratio vs detection canvas
+  const MIN_RECT_FILL_RATIO = 0.72;   // contour should almost fill its bounding rect
+  const MIN_DOC_BRIGHTNESS = 165;     // require bright interior (white-ish paper)
   const USE_A4_OUTPUT = true;         // true = warp to fixed A4 size; false = auto from quad
   const A4 = { w: 2480, h: 3508 };    // ~300 DPI A4
   const AUTO_SCALE = 1.5;             // upscale factor if not using A4
@@ -220,17 +223,42 @@
       // Find biggest 4-pt contour
       const contours = new cv.MatVector(), hierarchy = new cv.Mat();
       cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-      let best = null, bestArea = 0;
+      let best = null, bestScore = 0;
       for (let i=0;i<contours.size();i++) {
         const cnt = contours.get(i);
         const peri = cv.arcLength(cnt, true);
         const approx = new cv.Mat();
         cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
+        let keepApprox = false;
         if (approx.rows === 4) {
           const area = cv.contourArea(approx);
-          if (area > bestArea) { if (best) best.delete(); best = approx; bestArea = area; }
-          else { approx.delete(); }
-        } else { approx.delete(); }
+          const areaRatio = area / (dw * dh);
+          if (areaRatio >= MIN_DOC_AREA_RATIO) {
+            const rect = cv.boundingRect(approx);
+            const rectArea = rect.width * rect.height;
+            const fillRatio = rectArea ? area / rectArea : 0;
+            if (fillRatio >= MIN_RECT_FILL_RATIO) {
+              const mask = cv.Mat.zeros(dh, dw, cv.CV_8UC1);
+              const pts = new cv.MatVector();
+              pts.push_back(approx);
+              cv.drawContours(mask, pts, 0, new cv.Scalar(255), -1);
+              const mean = cv.mean(gray, mask)[0];
+              mask.delete();
+              pts.delete();
+              const brightnessScore = Math.max(0, (mean - MIN_DOC_BRIGHTNESS) / (255 - MIN_DOC_BRIGHTNESS));
+              if (brightnessScore > 0) {
+                const score = area * fillRatio * brightnessScore;
+                if (score > bestScore) {
+                  if (best) best.delete();
+                  best = approx;
+                  bestScore = score;
+                  keepApprox = true;
+                }
+              }
+            }
+          }
+        }
+        if (!keepApprox) approx.delete();
         cnt.delete();
       }
       hierarchy.delete(); contours.delete();
