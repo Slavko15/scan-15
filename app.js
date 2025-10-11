@@ -9,9 +9,9 @@ import {
   const OPENCV_BASES = [
     { base: '/opencv-simd/', script: 'opencv-simd-mt.js', label: 'simd+threads' },
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
-    { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.9.0/build/', script: 'opencv.js', label: 'cdn' },
-    { base: 'https://unpkg.com/@techstark/opencv-js@4.9.0/dist/', script: 'opencv.js', label: 'unpkg' },
-    { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js', label: 'baseline' },
+    { base: 'https://docs.opencv.org/4.5.2/', script: 'opencv.js', label: 'docs-cdn' },
+    { base: 'https://cdn.jsdelivr.net/npm/opencv.js@1.2.1/dist/', script: 'opencv.js', label: 'jsdelivr' },
+    { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.0/dist/', script: 'opencv.js', label: 'techstark' },
   ];
 
   function shouldSkipVariant(base) {
