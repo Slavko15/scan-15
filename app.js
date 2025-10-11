@@ -42,7 +42,26 @@
         </div>
         <div class="scan-card">
           <div class="scan-head">Detection view</div>
-          <div class="scan-body"><canvas id="view"></canvas></div>
+          <div class="scan-body">
+            <div class="detect-stage">
+              <canvas id="view"></canvas>
+              <svg
+                id="detectOverlay"
+                class="detect-overlay"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <polygon id="detectPolygon" class="detect-shape" points=""></polygon>
+                <g class="detect-corners">
+                  <circle data-detect-point="0" r="1.8"></circle>
+                  <circle data-detect-point="1" r="1.8"></circle>
+                  <circle data-detect-point="2" r="1.8"></circle>
+                  <circle data-detect-point="3" r="1.8"></circle>
+                </g>
+              </svg>
+            </div>
+          </div>
         </div>
         <div class="scan-card">
           <div class="scan-head">Binary edges</div>
@@ -89,7 +108,10 @@
     btnDownload: document.getElementById('btnDownload'),
     btnStop: document.getElementById('btnStop'),
     status: document.getElementById('status'),
-    fmt: document.getElementById('fmt')
+    fmt: document.getElementById('fmt'),
+    detectOverlay: document.getElementById('detectOverlay'),
+    detectPolygon: document.getElementById('detectPolygon'),
+    detectPoints: Array.from(document.querySelectorAll('[data-detect-point]'))
   };
   const vCtx = els.view.getContext('2d', { willReadFrequently:true });
   const bCtx = els.binary.getContext('2d', { willReadFrequently:true });
@@ -98,6 +120,36 @@
   // State
   let stream = null, track = null, torchOn = false, timer = null;
   let bestQuad = null, lastWarpOK = false;
+
+  function updateDetectionOverlay(points) {
+    const overlay = els.detectOverlay;
+    const polygon = els.detectPolygon;
+    const pointEls = els.detectPoints;
+    if (!overlay || !polygon || !pointEls?.length) return;
+
+    if (!points || points.length !== 4) {
+      overlay.classList.remove('visible');
+      polygon.setAttribute('points', '');
+      pointEls.forEach(pt => {
+        pt.setAttribute('cx', '0');
+        pt.setAttribute('cy', '0');
+      });
+      return;
+    }
+
+    const W = els.view.width || els.view.offsetWidth || 1;
+    const H = els.view.height || els.view.offsetHeight || 1;
+    const coords = points
+      .map(({ x, y }) => `${((x / W) * 100).toFixed(2)},${((y / H) * 100).toFixed(2)}`)
+      .join(' ');
+    polygon.setAttribute('points', coords);
+    pointEls.forEach((pt, idx) => {
+      const target = points[idx] ?? points[0];
+      pt.setAttribute('cx', ((target.x / W) * 100).toFixed(2));
+      pt.setAttribute('cy', ((target.y / H) * 100).toFixed(2));
+    });
+    overlay.classList.add('visible');
+  }
 
   // =========================
   // OpenCV loader
@@ -144,6 +196,9 @@
   function stopCamera() {
     if (timer) { clearInterval(timer); timer = null; }
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; track = null; }
+    updateDetectionOverlay(null);
+    bestQuad = null;
+    lastWarpOK = false;
   }
 
   async function toggleTorch() {
@@ -271,6 +326,7 @@
         best.delete();
         const ordered = orderQuad(pts);
         bestQuad = ordered;
+        updateDetectionOverlay(ordered);
 
         vCtx.beginPath();
         vCtx.moveTo(ordered[0].x, ordered[0].y);
@@ -280,12 +336,16 @@
         lastWarpOK = true; // we have a valid quad for capture
       } else {
         bestQuad = null; lastWarpOK = false;
+        updateDetectionOverlay(null);
       }
 
       src.delete(); small.delete(); gray.delete(); blur.delete(); edges.delete(); kernel.delete();
     } catch (e) {
       try { src.delete(); small.delete(); gray.delete(); blur.delete(); edges.delete(); kernel.delete(); } catch {}
       console.error(e);
+      updateDetectionOverlay(null);
+      bestQuad = null;
+      lastWarpOK = false;
     }
   }
 
