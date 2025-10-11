@@ -2,78 +2,60 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Document Scanner Tuning UI</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Document Scanner</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div id="app" class="app-shell">
-      <main class="workspace" aria-live="polite">
-        <section class="preview">
-          <div class="preview-header">
-            <h1>Live Scanner</h1>
-            <div class="preview-tools">
-              <button id="torchToggle" class="action-btn" type="button" hidden>Toggle Torch</button>
-              <div class="preview-stats" id="runtimeStats" role="status"></div>
+    <div class="scanner-app" data-screen="live">
+      <header class="app-bar">
+        <button class="icon-btn" id="closeBtn" type="button" aria-label="Close scanner">✕</button>
+        <h1 class="app-title">Scan</h1>
+        <div class="app-bar-spacer" aria-hidden="true"></div>
+      </header>
+      <main class="stage" role="main">
+        <section class="live-screen" id="liveScreen" aria-label="Live camera" data-active="true">
+          <div class="camera-stage">
+            <video id="camera" autoplay playsinline muted aria-label="Camera preview"></video>
+            <canvas id="cameraOverlay" class="camera-overlay" aria-hidden="true"></canvas>
+            <div id="guideHandles" class="guide-handles" aria-hidden="true">
+              <button class="handle" data-index="0" aria-label="Top left corner"></button>
+              <button class="handle" data-index="1" aria-label="Top right corner"></button>
+              <button class="handle" data-index="2" aria-label="Bottom right corner"></button>
+              <button class="handle" data-index="3" aria-label="Bottom left corner"></button>
             </div>
           </div>
-          <div class="preview-stage">
-            <div class="camera-wrapper">
-              <video id="camera" autoplay playsinline muted></video>
-              <canvas id="overlayCanvas" class="overlay-canvas" aria-hidden="true"></canvas>
-              <svg id="overlaySvg" class="overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                <g id="overlayContours" class="overlay-contours"></g>
-                <g id="overlayCandidates" class="overlay-candidates"></g>
-                <polygon id="overlayBestQuad" class="overlay-best" points=""></polygon>
-              </svg>
-            </div>
-            <div class="preview-footer">
-              <div class="constraint-info" id="constraintInfo"></div>
-              <div class="frame-info" id="frameInfo"></div>
-            </div>
+          <div class="live-status" aria-live="polite">
+            <span id="statusLabel">Searching for document…</span>
           </div>
         </section>
-        <section class="debug">
-          <header class="debug-header">
-            <div class="debug-select">
-              <label for="debugViewA">View A</label>
-              <select id="debugViewA" class="debug-view-select"></select>
+        <section class="preview-screen" id="previewScreen" aria-label="Scan preview" data-active="false" hidden>
+          <div class="preview-container">
+            <canvas id="previewCanvas" class="preview-canvas" aria-label="Enhanced scan preview"></canvas>
+            <canvas id="adjustCanvas" class="adjust-canvas" aria-hidden="true"></canvas>
+            <div id="adjustHandles" class="guide-handles" aria-hidden="true">
+              <button class="handle" data-index="0" aria-label="Adjust top left corner"></button>
+              <button class="handle" data-index="1" aria-label="Adjust top right corner"></button>
+              <button class="handle" data-index="2" aria-label="Adjust bottom right corner"></button>
+              <button class="handle" data-index="3" aria-label="Adjust bottom left corner"></button>
             </div>
-            <div class="debug-select">
-              <label for="debugViewB">View B</label>
-              <select id="debugViewB" class="debug-view-select"></select>
-            </div>
-            <button id="exportFrameBtn" class="action-btn" type="button">Export Current Frame</button>
-          </header>
-          <div class="debug-canvases">
-            <canvas id="debugCanvasA"></canvas>
-            <canvas id="debugCanvasB"></canvas>
           </div>
-          <footer class="debug-footer">
-            <div class="stage-times" id="stageTimes"></div>
-          </footer>
         </section>
       </main>
-      <aside id="controlSheet" class="control-sheet" data-open="false">
-        <header class="control-header">
-          <div class="control-title">
-            <h2>Detection Controls</h2>
-            <button id="toggleSheet" class="sheet-toggle" type="button" aria-expanded="false" aria-controls="controlSheet">▲</button>
-          </div>
-          <div class="preset-row" id="presetRow"></div>
-          <div class="control-actions">
-            <button id="resetControls" type="button" class="action-btn">Reset</button>
-            <button id="savePreset" type="button" class="action-btn">Save Preset</button>
-            <label class="action-btn file-btn">
-              Load Preset
-              <input id="loadPreset" type="file" accept="application/json" hidden />
-            </label>
-            <button id="exportSettings" type="button" class="action-btn">Export Settings</button>
-          </div>
-        </header>
-        <div id="controlsContainer" class="controls-container" tabindex="0"></div>
-      </aside>
+      <footer class="controls">
+        <div class="controls-row" data-screen="live">
+          <button class="icon-btn" id="torchBtn" type="button" aria-label="Toggle torch" hidden>🔦</button>
+          <button class="icon-btn" id="galleryBtn" type="button" aria-label="Import from gallery">🖼</button>
+          <button class="capture-btn" id="captureBtn" type="button" aria-label="Capture scan"></button>
+        </div>
+        <div class="controls-row" data-screen="preview" hidden>
+          <button class="action-btn" id="retakeBtn" type="button">Retake</button>
+          <button class="action-btn" id="adjustBtn" type="button">Adjust corners</button>
+          <button class="action-btn primary" id="saveBtn" type="button">Save</button>
+        </div>
+      </footer>
     </div>
+    <input id="galleryInput" type="file" accept="image/*" capture="environment" hidden />
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true"></div>
     <script type="module" src="app.js"></script>
   </body>
