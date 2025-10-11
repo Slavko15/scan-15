@@ -1,85 +1,8 @@
 const OPENCV_BASES = [
   { base: '/opencv-simd/', script: 'opencv-simd-mt.js' },
   { base: '/opencv-simd/', script: 'opencv-simd.js' },
-  { base: 'https://docs.opencv.org/4.5.2/', script: 'opencv.js' },
-  { base: 'https://cdn.jsdelivr.net/npm/opencv.js@1.2.1/dist/', script: 'opencv.js' },
-  { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.0/dist/', script: 'opencv.js' },
+  { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
-
-function shouldSkipVariant(base) {
-  // Never skip CDN variants (they start with http/https)
-  if (!base || base[0] !== '/') return false;
-  
-  // Always try cross-origin isolated environments
-  if (self.crossOriginIsolated) return false;
-
-  // For local paths, be more permissive in trying them
-  try {
-    const location = self.location;
-    // If we can't determine location, try the variant anyway (more permissive)
-    if (!location || !location.hostname) return false;
-
-    const hostname = location.hostname;
-    const isLocalDev = hostname === 'localhost' ||
-                       hostname === '127.0.0.1' ||
-                       hostname.startsWith('192.168.') ||
-                       hostname.startsWith('10.') ||
-                       hostname.endsWith('.local');
-
-    // Skip local paths only in clearly remote environments
-    // But be more permissive - try them unless we're clearly on a remote domain
-    if (isLocalDev) return false; // Always try in local dev
-    
-    // For remote environments, skip local paths (they won't exist)
-    return true;
-  } catch (err) {
-    console.warn('failed to evaluate worker location', err);
-    // On error, try the variant (more permissive)
-    return false;
-  }
-}
-
-async function loadClassicScript(url, retries = 3, delay = 1000) {
-  let lastError;
-  
-  for (let attempt = 0; attempt < retries; attempt++) {
-    try {
-      if (typeof importScripts === 'function') {
-        try {
-          importScripts(url);
-          return;
-        } catch (err) {
-          console.warn(`importScripts failed for ${url} (attempt ${attempt + 1}/${retries}), falling back to fetch`, err);
-          lastError = err;
-        }
-      }
-      
-      const response = await fetch(url, {
-        mode: 'cors',
-        cache: 'default',
-      });
-      
-      if (!response.ok) {
-        throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
-      }
-      
-      const source = await response.text();
-      const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
-      loader(self.Module || {}, self);
-      return; // Success!
-    } catch (err) {
-      lastError = err;
-      console.warn(`Load attempt ${attempt + 1}/${retries} failed for ${url}:`, err?.message || err);
-      
-      if (attempt < retries - 1) {
-        // Wait before retrying (exponential backoff)
-        await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, attempt)));
-      }
-    }
-  }
-  
-  throw lastError || new Error(`Failed to load ${url} after ${retries} attempts`);
-}
 
 const state = {
   cvReady: null,
@@ -108,64 +31,29 @@ self.addEventListener('message', async (event) => {
 function ensureCV() {
   if (state.cvReady) return state.cvReady;
   state.cvReady = (async () => {
-    const errors = [];
-    
-    for (let i = 0; i < OPENCV_BASES.length; i++) {
-      const variant = OPENCV_BASES[i];
-      const variantLabel = `${variant.base}${variant.script}`;
-      
+    for (const variant of OPENCV_BASES) {
       try {
-        if (shouldSkipVariant(variant.base)) {
-          console.log(`[Processing] Skipping variant ${i + 1}/${OPENCV_BASES.length}: ${variantLabel} (environment check)`);
-          continue;
-        }
-        
-        console.log(`[Processing] Trying variant ${i + 1}/${OPENCV_BASES.length}: ${variantLabel}`);
-        
         await new Promise((resolve, reject) => {
-          // Check if OpenCV is already loaded
           if (self.cv && cv.getBuildInformation) {
-            console.log('[Processing] OpenCV already loaded');
             resolve();
             return;
           }
-          
-          // Set up Module configuration
           self.Module = {
             locateFile: (path) => `${variant.base}${path}`,
-            onRuntimeInitialized() { 
-              console.log(`[Processing] OpenCV initialized successfully from ${variantLabel}`);
-              resolve(); 
-            },
+            onRuntimeInitialized() { resolve(); },
           };
-          
-          // Load the script with retries
-          loadClassicScript(`${variant.base}${variant.script}`, 2, 500).catch(reject);
+          try {
+            importScripts(`${variant.base}${variant.script}`);
+          } catch (err) {
+            reject(err);
+          }
         });
-        
-        // Success!
-        console.log(`[Processing] OpenCV loaded successfully from variant ${i + 1}/${OPENCV_BASES.length}`);
         return;
       } catch (err) {
-        const errorMsg = err?.message || String(err);
-        errors.push({ variant: variantLabel, error: errorMsg });
-        
-        // Clean up failed module
-        try {
-          delete self.Module;
-          delete self.cv;
-        } catch (cleanupErr) {
-          console.warn('[Processing] failed to reset Module after opencv load failure', cleanupErr);
-        }
-        
-        console.error(`[Processing] Variant ${i + 1}/${OPENCV_BASES.length} failed: ${variantLabel}`, errorMsg);
+        console.warn('opencv load failed in processing worker', err);
       }
     }
-    
-    // All variants failed - provide detailed error
-    console.error('[Processing] All OpenCV variants failed:', errors);
-    const errorDetails = errors.map((e, i) => `\n  ${i + 1}. ${e.variant}: ${e.error}`).join('');
-    throw new Error(`Failed to load OpenCV in processing worker. Attempted ${errors.length} variant(s):${errorDetails}`);
+    throw new Error('Failed to load OpenCV in processing worker');
   })();
   return state.cvReady;
 }
@@ -310,10 +198,7 @@ function sauvola(gray, windowSize = 25, k = 0.5, r = 128) {
   const mean = new cv.Mat();
   const sqMean = new cv.Mat();
   cv.boxFilter(grayF, mean, cv.CV_32F, size);
-  const squared = new cv.Mat();
-  cv.multiply(grayF, grayF, squared);
-  cv.boxFilter(squared, sqMean, cv.CV_32F, size);
-  squared.delete();
+  cv.sqrBoxFilter(grayF, sqMean, cv.CV_32F, size);
   const dst = new cv.Mat(gray.rows, gray.cols, cv.CV_8UC1);
   const srcData = grayF.data32F;
   const meanData = mean.data32F;

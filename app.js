@@ -4,48 +4,11 @@ import {
 } from './geometry.js';
 
 (() => {
-
-
   const OPENCV_BASES = [
     { base: '/opencv-simd/', script: 'opencv-simd-mt.js', label: 'simd+threads' },
     { base: '/opencv-simd/', script: 'opencv-simd.js', label: 'simd' },
-    { base: 'https://docs.opencv.org/4.5.2/', script: 'opencv.js', label: 'docs-cdn' },
-    { base: 'https://cdn.jsdelivr.net/npm/opencv.js@1.2.1/dist/', script: 'opencv.js', label: 'jsdelivr' },
-    { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.0/dist/', script: 'opencv.js', label: 'techstark' },
+    { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js', label: 'baseline' },
   ];
-
-  function shouldSkipVariant(base) {
-    // Never skip CDN variants (they start with http/https)
-    if (!base || base[0] !== '/') return false;
-    
-    if (typeof window === 'undefined') return true;
-    
-    // Always try cross-origin isolated environments
-    if (window.crossOriginIsolated) return false;
-    
-    // For local paths, be more permissive in trying them
-    try {
-      const { hostname } = window.location || {};
-      // If we can't determine location, try the variant anyway (more permissive)
-      if (!hostname) return false;
-      
-      const isLocalDev = hostname === 'localhost'
-        || hostname === '127.0.0.1'
-        || hostname.startsWith('192.168.')
-        || hostname.startsWith('10.')
-        || hostname.endsWith('.local');
-      
-      // Skip local paths only in clearly remote environments
-      if (isLocalDev) return false; // Always try in local dev
-      
-      // For remote environments, skip local paths (they won't exist)
-      return true;
-    } catch (err) {
-      console.warn('failed to evaluate window location', err);
-      // On error, try the variant (more permissive)
-      return false;
-    }
-  }
 
   const VIDEO_W = 1920;
   const VIDEO_H = 1080;
@@ -82,15 +45,10 @@ import {
     preset: document.getElementById('preset'),
     toggleBW: document.getElementById('toggleBW'),
     adjustHint: document.getElementById('adjustHint'),
-    toastHost: document.getElementById('toastHost'),
   };
   const viewCtx = els.view.getContext('2d');
   const overlayCtx = els.overlay.getContext('2d');
   const resultCtx = els.result.getContext('2d');
-
-  const toastState = {
-    lastShown: new Map(),
-  };
 
   const state = {
     stream: null,
@@ -118,52 +76,7 @@ import {
     binaryOffscreen: false,
     hasSIMD: false,
     autoShowManual: false,
-    fixture: null,
-    captureCanvas: null,
-    captureCtx: null,
-    useImageDataForDetection: false,
   };
-
-  function showToast(message, options = {}) {
-    const {
-      id = null,
-      duration = 3600,
-      variant = 'info',
-      throttleMs = 0,
-      once = false,
-    } = options;
-    const host = els.toastHost;
-    if (!host) return;
-    const now = Date.now();
-    if (id) {
-      const prev = toastState.lastShown.get(id);
-      if (prev) {
-        if (prev.once) return;
-        if (throttleMs > 0 && now - prev.time < throttleMs) return;
-      }
-      toastState.lastShown.set(id, { time: now, once });
-    }
-    const toast = document.createElement('div');
-    toast.className = 'scan-toast';
-    if (variant && variant !== 'info') {
-      toast.classList.add(`scan-toast--${variant}`);
-    }
-    toast.setAttribute('role', 'status');
-    toast.textContent = message;
-    host.appendChild(toast);
-    requestAnimationFrame(() => {
-      toast.classList.add('scan-toast--visible');
-    });
-    setTimeout(() => {
-      toast.classList.remove('scan-toast--visible');
-      setTimeout(() => {
-        toast.remove();
-      }, 220);
-    }, duration);
-  }
-
-
-
 
   function logEvent(event, detail) {
     if (typeof detail !== 'undefined') {
@@ -174,14 +87,12 @@ import {
   }
 
   function setButtons(running) {
-    const active = running;
-    els.btnStart.disabled = active;
+    els.btnStart.disabled = running;
     els.btnStop.disabled = !running;
-    els.btnTorch.disabled = !state.track;
-    const canCapture = active && !!state.bestQuad && !state.captureInProgress;
+    const canCapture = running && !!state.bestQuad && !state.captureInProgress;
     els.btnScan.disabled = !canCapture;
-    els.btnAdjust.disabled = !active;
-    els.btnResetAdjust.disabled = !active || (!state.manualEnabled && !state.manualQuad);
+    els.btnAdjust.disabled = !running;
+    els.btnResetAdjust.disabled = !running || (!state.manualEnabled && !state.manualQuad);
   }
 
   function flashStatus(text) {
@@ -193,89 +104,36 @@ import {
   }
 
   async function loadOpenCV(onReady) {
-    const errors = [];
-    
-    for (let i = 0; i < OPENCV_BASES.length; i++) {
-      const variant = OPENCV_BASES[i];
-      const variantLabel = `${variant.base}${variant.script}`;
-      
-      if (shouldSkipVariant(variant.base)) {
-        console.log(`[Main] Skipping variant ${i + 1}/${OPENCV_BASES.length}: ${variant.label} (environment check)`);
+    for (const variant of OPENCV_BASES) {
+      if (variant.base.startsWith('/') && typeof window !== 'undefined' && !window.location.pathname.includes(variant.base)) {
+        // Skip local variants if not hosted.
         continue;
       }
-      
-      console.log(`[Main] Trying variant ${i + 1}/${OPENCV_BASES.length}: ${variant.label}`);
-      
       try {
         await new Promise((resolve, reject) => {
-          // Check if OpenCV is already loaded
           if (window.cv && cv.getBuildInformation) {
-            console.log('[Main] OpenCV already loaded');
             resolve();
             return;
           }
-          
-          // Set up Module configuration
           window.Module = {
-            locateFile: (path) => `${variant.base}${path}`,
-            mainScriptUrlOrBlob: `${variant.base}${variant.script}`,
-            onRuntimeInitialized() { 
-              console.log(`[Main] OpenCV initialized successfully from ${variant.label}`);
-              resolve(); 
-            },
+            locateFile: (path) => path.endsWith('.wasm') ? `${variant.base}${path}` : `${variant.base}${path}`,
+            onRuntimeInitialized() { resolve(); },
           };
-          
           const script = document.createElement('script');
           script.src = `${variant.base}${variant.script}`;
           script.async = true;
-          
-          if (/^https?:\/\//.test(variant.base)) {
-            script.crossOrigin = 'anonymous';
-          }
-          
-          script.onerror = (event) => {
-            script.remove();
-            reject(new Error(`Failed to load ${variant.script}: Script error`));
-          };
-          
-          script.onload = () => {
-            console.log(`[Main] Script loaded: ${variant.label}`);
-          };
-          
+          script.onerror = () => reject(new Error(`Failed to load ${variant.script}`));
           document.head.appendChild(script);
-          
-          // Add timeout to prevent hanging
-          setTimeout(() => {
-            if (!window.cv || !cv.getBuildInformation) {
-              reject(new Error(`Timeout loading ${variant.script}`));
-            }
-          }, 15000);
         });
-        
-        // Success!
-        state.hasSIMD = Boolean(variant?.label?.includes('simd'));
-        console.log(`[Main] OpenCV loaded successfully: ${variant.label}`);
+        state.hasSIMD = variant.label !== 'baseline';
         logEvent('opencv-ready', { variant: variant.label });
         if (typeof onReady === 'function') onReady();
         return;
       } catch (err) {
-        const errorMsg = err?.message || String(err);
-        errors.push({ variant: variant.label, error: errorMsg });
-        
-        // Clean up failed module
-        if (typeof window !== 'undefined') {
-          delete window.Module;
-        }
-        
-        console.error(`[Main] Variant ${i + 1}/${OPENCV_BASES.length} failed: ${variant.label}`, errorMsg);
-        logEvent('opencv-variant-failed', { variant: variant.label, error: errorMsg });
+        logEvent('opencv-variant-failed', { variant: variant.label, error: err?.message });
       }
     }
-    
-    // All variants failed - provide detailed error
-    console.error('[Main] All OpenCV variants failed:', errors);
-    const errorDetails = errors.map((e, i) => `\n  ${i + 1}. ${e.variant}: ${e.error}`).join('');
-    throw new Error(`Unable to load OpenCV.js. Attempted ${errors.length} variant(s):${errorDetails}`);
+    throw new Error('Unable to load OpenCV.js');
   }
 
   function ensureDetectorWorker() {
@@ -286,30 +144,12 @@ import {
       if (type === 'ready') {
         state.detectorReady = true;
         logEvent('detector-ready', data);
-          variant: 'success',
-          once: true,
-          throttleMs: 0,
-        });
       } else if (type === 'detection') {
         handleDetectionResult(data);
       } else if (type === 'log') {
         logEvent(`detector:${data.event}`, data.detail);
       } else if (type === 'error') {
-        console.error('Detector error', data?.error);
-          variant: 'error',
-          throttleMs: 0,
-        });
-        if (data?.recoverable && data?.reason === 'bitmap-processing-unsupported') {
-          state.useImageDataForDetection = true;
-          logEvent('detector-fallback', { reason: data.reason });
-            variant: 'warning',
-            once: true,
-            throttleMs: 0,
-          });
-          state.detectionPending = false;
-          scheduleDetectionFrame();
-          return;
-        }
+        console.error('Detector error', data.error);
         state.detectionPending = false;
       }
       if (type === 'detection') {
@@ -324,10 +164,6 @@ import {
       els.adjustHint.hidden = true;
       els.btnAdjust.classList.remove('scan-btn--attention');
     }
-      confidence: state.detectionConfidence,
-      bestQuad: state.bestQuad ? state.bestQuad.map((p) => ({ x: p.x, y: p.y })) : null,
-      detectionSize: state.detectionSize,
-    });
     scheduleDetectionFrame();
   }
 
@@ -343,9 +179,7 @@ import {
     } else {
       viewCtx.clearRect(0, 0, els.view.width, els.view.height);
     }
-    if (!quad || quad.length !== 4) {
-      return;
-    }
+    if (!quad || quad.length !== 4) return;
     const ctx = overlayCtx;
     ctx.save();
     ctx.lineWidth = 4;
@@ -427,244 +261,6 @@ import {
     els.overlay.height = height;
   }
 
-  function ensureCaptureCanvas(width, height) {
-    if (!width || !height) return;
-    if (!state.captureCanvas) {
-      state.captureCanvas = document.createElement('canvas');
-      state.captureCtx = state.captureCanvas.getContext('2d', { willReadFrequently: true });
-    }
-    if (!state.captureCtx) return;
-    if (state.captureCanvas.width !== width || state.captureCanvas.height !== height) {
-      state.captureCanvas.width = width;
-      state.captureCanvas.height = height;
-    }
-  }
-
-  function captureFrameImageData() {
-    if (!state.captureCtx || !state.captureCanvas) return null;
-    if (!state.captureCanvas.width || !state.captureCanvas.height) return null;
-    try {
-      state.captureCtx.drawImage(els.video, 0, 0, state.captureCanvas.width, state.captureCanvas.height);
-      return state.captureCtx.getImageData(0, 0, state.captureCanvas.width, state.captureCanvas.height);
-    } catch (err) {
-      console.error('Failed to read frame for detection', err);
-        variant: 'error',
-        throttleMs: 4000,
-      });
-      return null;
-    }
-  }
-
-  function computeFallbackTargetSize(quad, options) {
-    const widthTop = Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y);
-    const widthBot = Math.hypot(quad[2].x - quad[3].x, quad[2].y - quad[3].y);
-    const heightL = Math.hypot(quad[3].x - quad[0].x, quad[3].y - quad[0].y);
-    const heightR = Math.hypot(quad[2].x - quad[1].x, quad[2].y - quad[1].y);
-    if (options.receiptMode) {
-      const estW = Math.max(widthTop, widthBot);
-      const estH = Math.max(heightL, heightR);
-      const aspect = Math.max(1, estH / Math.max(estW, 1));
-      return {
-        targetW: options.outputWidth,
-        targetH: Math.min(Math.round(options.outputWidth * aspect), options.maxOutputHeight),
-      };
-    }
-    const baseW = Math.max(widthTop, widthBot);
-    const baseH = Math.max(heightL, heightR);
-    let long = Math.max(baseW, baseH) * options.autoScale;
-    if (long > options.maxLongSide) long = options.maxLongSide;
-    const aspect = baseW / Math.max(baseH, 1e-3);
-    if (aspect >= 1) {
-      return { targetW: Math.round(long), targetH: Math.round(long / Math.max(aspect, 1e-3)) };
-    }
-    return { targetH: Math.round(long), targetW: Math.round(long * aspect) };
-  }
-
-  function computeOtsuThreshold(hist, total) {
-    let sum = 0;
-    for (let i = 0; i < 256; i += 1) sum += i * hist[i];
-    let sumB = 0;
-    let wB = 0;
-    let maxBetween = -1;
-    let threshold = 128;
-    for (let t = 0; t < 256; t += 1) {
-      wB += hist[t];
-      if (wB === 0) continue;
-      const wF = total - wB;
-      if (wF === 0) break;
-      sumB += t * hist[t];
-      const mB = sumB / wB;
-      const mF = (sum - sumB) / wF;
-      const between = wB * wF * (mB - mF) * (mB - mF);
-      if (between > maxBetween) {
-        maxBetween = between;
-        threshold = t;
-      }
-    }
-    return threshold;
-  }
-
-  function enhanceColorImage(imageData) {
-    const { data } = imageData;
-    let minR = 255; let minG = 255; let minB = 255;
-    let maxR = 0; let maxG = 0; let maxB = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      if (r < minR) minR = r;
-      if (g < minG) minG = g;
-      if (b < minB) minB = b;
-      if (r > maxR) maxR = r;
-      if (g > maxG) maxG = g;
-      if (b > maxB) maxB = b;
-    }
-    const scaleR = maxR > minR ? 255 / (maxR - minR) : 1;
-    const scaleG = maxG > minG ? 255 / (maxG - minG) : 1;
-    const scaleB = maxB > minB ? 255 / (maxB - minB) : 1;
-    for (let i = 0; i < data.length; i += 4) {
-      data[i] = Math.max(0, Math.min(255, (data[i] - minR) * scaleR));
-      data[i + 1] = Math.max(0, Math.min(255, (data[i + 1] - minG) * scaleG));
-      data[i + 2] = Math.max(0, Math.min(255, (data[i + 2] - minB) * scaleB));
-      data[i + 3] = 255;
-    }
-    return imageData;
-  }
-
-  function applyMonochrome(imageData) {
-    const { data, width, height } = imageData;
-    const hist = new Array(256).fill(0);
-    const grayscale = new Uint8Array(width * height);
-    for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
-      const value = Math.round(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]);
-      grayscale[p] = value;
-      hist[value] += 1;
-    }
-    let threshold = computeOtsuThreshold(hist, width * height);
-    threshold = Math.max(60, Math.min(220, threshold));
-    for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
-      const value = grayscale[p] < threshold ? 0 : 255;
-      data[i] = value;
-      data[i + 1] = value;
-      data[i + 2] = value;
-      data[i + 3] = 255;
-    }
-    return imageData;
-  }
-
-  function solveLinearSystem(matrix, vector) {
-    const n = vector.length;
-    for (let i = 0; i < n; i += 1) {
-      let pivot = i;
-      for (let j = i + 1; j < n; j += 1) {
-        if (Math.abs(matrix[j][i]) > Math.abs(matrix[pivot][i])) pivot = j;
-      }
-      if (Math.abs(matrix[pivot][i]) < 1e-12) continue;
-      if (pivot !== i) {
-        const tmpRow = matrix[i];
-        matrix[i] = matrix[pivot];
-        matrix[pivot] = tmpRow;
-        const tmpVal = vector[i];
-        vector[i] = vector[pivot];
-        vector[pivot] = tmpVal;
-      }
-      const pivotVal = matrix[i][i];
-      for (let k = i; k < n; k += 1) matrix[i][k] /= pivotVal;
-      vector[i] /= pivotVal;
-      for (let j = 0; j < n; j += 1) {
-        if (j === i) continue;
-        const factor = matrix[j][i];
-        if (Math.abs(factor) < 1e-12) continue;
-        for (let k = i; k < n; k += 1) {
-          matrix[j][k] -= factor * matrix[i][k];
-        }
-        vector[j] -= factor * vector[i];
-      }
-    }
-    return vector;
-  }
-
-  function computeHomography(src, dst) {
-    const matrix = Array.from({ length: 8 }, () => new Array(8).fill(0));
-    const vector = new Array(8).fill(0);
-    for (let i = 0; i < 4; i += 1) {
-      const sx = src[i].x;
-      const sy = src[i].y;
-      const dx = dst[i].x;
-      const dy = dst[i].y;
-      const row = i * 2;
-      matrix[row][0] = sx;
-      matrix[row][1] = sy;
-      matrix[row][2] = 1;
-      matrix[row][6] = -dx * sx;
-      matrix[row][7] = -dx * sy;
-      vector[row] = dx;
-      const row2 = row + 1;
-      matrix[row2][3] = sx;
-      matrix[row2][4] = sy;
-      matrix[row2][5] = 1;
-      matrix[row2][6] = -dy * sx;
-      matrix[row2][7] = -dy * sy;
-      vector[row2] = dy;
-    }
-    const solution = solveLinearSystem(matrix, vector);
-    return [
-      solution[0], solution[1], solution[2],
-      solution[3], solution[4], solution[5],
-      solution[6], solution[7], 1,
-    ];
-  }
-
-  function warpPerspective(imageData, quad, targetW, targetH) {
-    const rect = [
-      { x: 0, y: 0 },
-      { x: targetW - 1, y: 0 },
-      { x: targetW - 1, y: targetH - 1 },
-      { x: 0, y: targetH - 1 },
-    ];
-    const H = computeHomography(rect, quad);
-    const { data: src, width: srcW, height: srcH } = imageData;
-    const dst = new Uint8ClampedArray(targetW * targetH * 4);
-    for (let y = 0; y < targetH; y += 1) {
-      for (let x = 0; x < targetW; x += 1) {
-        const denom = H[6] * x + H[7] * y + H[8];
-        const sx = (H[0] * x + H[1] * y + H[2]) / denom;
-        const sy = (H[3] * x + H[4] * y + H[5]) / denom;
-        const dstIndex = (y * targetW + x) * 4;
-        if (sx < 0 || sy < 0 || sx >= srcW - 1 || sy >= srcH - 1) {
-          dst[dstIndex] = 255;
-          dst[dstIndex + 1] = 255;
-          dst[dstIndex + 2] = 255;
-          dst[dstIndex + 3] = 255;
-          continue;
-        }
-        const x0 = Math.floor(sx);
-        const y0 = Math.floor(sy);
-        const tx = sx - x0;
-        const ty = sy - y0;
-        const x1 = Math.min(x0 + 1, srcW - 1);
-        const y1 = Math.min(y0 + 1, srcH - 1);
-        const idx00 = (y0 * srcW + x0) * 4;
-        const idx10 = (y0 * srcW + x1) * 4;
-        const idx01 = (y1 * srcW + x0) * 4;
-        const idx11 = (y1 * srcW + x1) * 4;
-        for (let c = 0; c < 3; c += 1) {
-          const v00 = src[idx00 + c];
-          const v10 = src[idx10 + c];
-          const v01 = src[idx01 + c];
-          const v11 = src[idx11 + c];
-          const top = v00 * (1 - tx) + v10 * tx;
-          const bottom = v01 * (1 - tx) + v11 * tx;
-          dst[dstIndex + c] = Math.max(0, Math.min(255, top * (1 - ty) + bottom * ty));
-        }
-        dst[dstIndex + 3] = 255;
-      }
-    }
-    return new ImageData(dst, targetW, targetH);
-  }
-
-
-
   function scheduleDetectionFrame() {
     if (!state.stream || !state.detectorWorker) return;
     if (state.detectionPending) return;
@@ -691,38 +287,6 @@ import {
   function captureFrameForDetection(mediaTime = 0) {
     if (!state.detectorWorker || state.detectionPending) return;
     state.detectionPending = true;
-
-    const postImageData = () => {
-      const frameData = captureFrameImageData();
-      if (!frameData) {
-        state.detectionPending = false;
-        return;
-      }
-      try {
-        state.detectorWorker.postMessage({
-          type: 'frame',
-          imageData: frameData,
-          width: frameData.width,
-          height: frameData.height,
-          config: {
-            downscale: DOWNSCALE,
-            receiptMode: RECEIPT_MODE,
-            hasSIMD: state.hasSIMD,
-            manualOverride: state.manualEnabled,
-          },
-          mediaTime,
-        }, [frameData.data.buffer]);
-      } catch (err) {
-        console.error('Failed to post ImageData for detection', err);
-        state.detectionPending = false;
-      }
-    };
-
-    if (state.useImageDataForDetection) {
-      postImageData();
-      return;
-    }
-
     createImageBitmap(els.video).then((bitmap) => {
       const width = bitmap.width;
       const height = bitmap.height;
@@ -741,9 +305,16 @@ import {
       }, [bitmap]);
     }).catch((err) => {
       console.error('Failed to create ImageBitmap for detection', err);
-      state.useImageDataForDetection = true;
-      postImageData();
+      state.detectionPending = false;
     });
+    if (closest !== -1 && minDist <= HANDLE_RADIUS * 1.6) {
+      state.manualDragIndex = closest;
+      els.overlay.setPointerCapture(event.pointerId);
+      els.overlay.classList.add('scan-overlay--dragging');
+      event.preventDefault();
+      event.stopPropagation();
+      if ('vibrate' in navigator) navigator.vibrate(10);
+    }
   }
 
   function handleOverlayPointerMove(event) {
@@ -804,6 +375,55 @@ import {
       els.btnAdjust.classList.remove('scan-btn--attention');
     }
     scheduleDetectionFrame();
+  }
+
+  function drawDetectionOverlay(quad) {
+    overlayCtx.clearRect(0, 0, els.overlay.width, els.overlay.height);
+    viewCtx.clearRect(0, 0, els.view.width, els.view.height);
+    if (!quad || quad.length !== 4) return;
+    const ctx = overlayCtx;
+    ctx.save();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = state.manualEnabled ? 'rgba(56, 189, 248, 0.9)' : 'rgba(255,221,0,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(quad[0].x, quad[0].y);
+    for (let i = 1; i < quad.length; i += 1) {
+      ctx.lineTo(quad[i].x, quad[i].y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    if (state.manualEnabled) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      ctx.font = '16px "Inter", sans-serif';
+      ctx.fillText('Manual crop', 12, 24);
+      drawHandles(quad);
+    } else {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+      ctx.font = '16px "Inter", sans-serif';
+      ctx.fillText(`Auto • ${(state.detectionConfidence * 100).toFixed(0)}%`, 12, 24);
+    }
+    ctx.restore();
+  }
+
+  function drawHandles(quad) {
+    const ctx = overlayCtx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    quad.forEach((pt, idx) => {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, HANDLE_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 14px "Inter", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(idx + 1), pt.x, pt.y);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.95)';
+    });
+    ctx.restore();
   }
 
   function enableManualAdjust() {
@@ -956,7 +576,6 @@ import {
     els.binary.height = vh;
     els.result.width = vw;
     els.result.height = vh;
-    ensureCaptureCanvas(vw, vh);
 
     if ('transferControlToOffscreen' in els.binary && !state.binaryOffscreen) {
       const offscreen = els.binary.transferControlToOffscreen();
@@ -1053,28 +672,26 @@ import {
     }
 
     const quad = state.bestQuad.map((p) => ({ ...p }));
-    const options = {
-      receiptMode: RECEIPT_MODE,
-      outputWidth: OUTPUT_WIDTH,
-      maxOutputHeight: MAX_OUTPUT_HEIGHT,
-      padding: PAD,
-      useA4: state.preset === 'photo' ? false : false,
-      autoScale: AUTO_SCALE,
-      maxLongSide: MAX_LONG_SIDE,
-      preset: state.preset,
-      blackWhite: state.bwEnabled,
-    };
-    flashStatus('Processing…');
-    logEvent('capture-start');
-
     ensureProcessorWorker();
     state.processorWorker.postMessage({
       type: 'process',
       bitmap,
       quad,
       previewSize: { width: els.view.width, height: els.view.height },
-      options,
+      options: {
+        receiptMode: RECEIPT_MODE,
+        outputWidth: OUTPUT_WIDTH,
+        maxOutputHeight: MAX_OUTPUT_HEIGHT,
+        padding: PAD,
+        useA4: state.preset === 'photo' ? false : false,
+        autoScale: AUTO_SCALE,
+        maxLongSide: MAX_LONG_SIDE,
+        preset: state.preset,
+        blackWhite: state.bwEnabled,
+      },
     }, [bitmap]);
+    flashStatus('Processing…');
+    logEvent('capture-start');
   }
 
   function handleProcessedCapture(data) {
@@ -1084,9 +701,7 @@ import {
     resultCtx.drawImage(imageBitmap, 0, 0, width, height);
     if (imageBitmap.close) imageBitmap.close();
     els.btnDownload.disabled = true;
-    setTimeout(() => {
-      els.btnDownload.disabled = false;
-    }, DOWNLOAD_RETRY_DELAY);
+    setTimeout(() => { els.btnDownload.disabled = false; }, DOWNLOAD_RETRY_DELAY);
     flashStatus(meta?.mode === 'bw' ? 'Captured (B&W) ✓' : 'Captured ✓');
     logEvent('capture-success', meta);
     state.captureInProgress = false;
@@ -1185,19 +800,20 @@ import {
   }
 
   async function init() {
-    setupDeviceMotion();
     try {
       await loadOpenCV(() => {
         els.status.textContent = 'opencv: ready';
       });
+      ensureDetectorWorker();
+      ensureProcessorWorker();
+      setButtons(false);
+      setupDeviceMotion();
+      handleDetectionLoop();
     } catch (err) {
       console.error(err);
-      els.status.textContent = 'opencv: fallback mode';
+      els.status.textContent = 'opencv: failed to load';
       logEvent('opencv-load-error', err);
-      logEvent('opencv-ready', { variant: 'fallback' });
     }
-    setButtons(false);
-    handleDetectionLoop();
   }
 
   initUI();

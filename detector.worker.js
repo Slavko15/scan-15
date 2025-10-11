@@ -10,85 +10,8 @@ import {
 const OPENCV_BASES = [
   { base: '/opencv-simd/', script: 'opencv-simd-mt.js' },
   { base: '/opencv-simd/', script: 'opencv-simd.js' },
-  { base: 'https://docs.opencv.org/4.5.2/', script: 'opencv.js' },
-  { base: 'https://cdn.jsdelivr.net/npm/opencv.js@1.2.1/dist/', script: 'opencv.js' },
-  { base: 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@1.2.0/dist/', script: 'opencv.js' },
+  { base: 'https://docs.opencv.org/4.x/', script: 'opencv.js' },
 ];
-
-function shouldSkipVariant(base) {
-  // Never skip CDN variants (they start with http/https)
-  if (!base || base[0] !== '/') return false;
-  
-  // Always try cross-origin isolated environments
-  if (self.crossOriginIsolated) return false;
-
-  // For local paths, be more permissive in trying them
-  try {
-    const location = self.location;
-    // If we can't determine location, try the variant anyway (more permissive)
-    if (!location || !location.hostname) return false;
-
-    const hostname = location.hostname;
-    const isLocalDev = hostname === 'localhost' ||
-                       hostname === '127.0.0.1' ||
-                       hostname.startsWith('192.168.') ||
-                       hostname.startsWith('10.') ||
-                       hostname.endsWith('.local');
-
-    // Skip local paths only in clearly remote environments
-    // But be more permissive - try them unless we're clearly on a remote domain
-    if (isLocalDev) return false; // Always try in local dev
-    
-    // For remote environments, skip local paths (they won't exist)
-    return true;
-  } catch (err) {
-    console.warn('failed to evaluate worker location', err);
-    // On error, try the variant (more permissive)
-    return false;
-  }
-}
-
-async function loadClassicScript(url, retries = 3, delay = 1000) {
-  let lastError;
-  
-  for (let attempt = 0; attempt < retries; attempt++) {
-    try {
-      if (typeof importScripts === 'function') {
-        try {
-          importScripts(url);
-          return;
-        } catch (err) {
-          console.warn(`importScripts failed for ${url} (attempt ${attempt + 1}/${retries}), falling back to fetch`, err);
-          lastError = err;
-        }
-      }
-      
-      const response = await fetch(url, {
-        mode: 'cors',
-        cache: 'default',
-      });
-      
-      if (!response.ok) {
-        throw new Error(`Failed to fetch ${url}: ${response.status} ${response.statusText}`);
-      }
-      
-      const source = await response.text();
-      const loader = new Function('Module', 'self', `${source}\n//# sourceURL=${url}`);
-      loader(self.Module || {}, self);
-      return; // Success!
-    } catch (err) {
-      lastError = err;
-      console.warn(`Load attempt ${attempt + 1}/${retries} failed for ${url}:`, err?.message || err);
-      
-      if (attempt < retries - 1) {
-        // Wait before retrying (exponential backoff)
-        await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, attempt)));
-      }
-    }
-  }
-  
-  throw lastError || new Error(`Failed to load ${url} after ${retries} attempts`);
-}
 
 const HISTORY_WINDOW = 5;
 const TOP_N = 5;
@@ -109,10 +32,13 @@ const state = {
   previewCanvas: null,
   previewCtx: null,
   cvReady: null,
+  tfReady: null,
+  ortReady: null,
+  mlProvider: 'none',
 };
 
 self.addEventListener('message', async (event) => {
-  const { type, config, bitmap, width, height, canvas, imageData } = event.data || {};
+  const { type, config, bitmap, width, height, canvas } = event.data || {};
   try {
     if (type === 'init-canvas') {
       state.canvas = canvas;
@@ -121,118 +47,153 @@ self.addEventListener('message', async (event) => {
       state.config = { ...state.config, ...(config || {}) };
     } else if (type === 'frame') {
       await ensureCV();
-      let frameData = imageData;
-      if (!frameData) {
-        frameData = readBitmap(bitmap, width, height);
-        if (!frameData) {
-          throw createBitmapFallbackError();
-        }
+      if (!state.frameCanvas || state.frameCanvas.width !== width || state.frameCanvas.height !== height) {
+        state.frameCanvas = new OffscreenCanvas(width, height);
+        state.frameCtx = state.frameCanvas.getContext('2d');
       }
-      const result = await processFrame(frameData);
+      state.frameCtx.drawImage(bitmap, 0, 0, width, height);
+      const imageData = state.frameCtx.getImageData(0, 0, width, height);
+      bitmap.close();
+      const result = await processFrame(imageData);
       self.postMessage({ type: 'detection', data: result });
-      if (bitmap) bitmap.close?.();
     }
   } catch (error) {
     console.error(error);
-    self.postMessage({
-      type: 'error',
-      data: {
-        error: error?.message || error,
-        recoverable: Boolean(error?.recoverable),
-        reason: error?.reason || error?.name,
-      },
-    });
-    bitmap?.close?.();
+    self.postMessage({ type: 'error', data: { error: error?.message || error } });
   }
 });
-
-function readBitmap(bitmap, width, height) {
-  if (!bitmap) return null;
-  if (typeof OffscreenCanvas === 'undefined') return null;
-  if (!state.frameCanvas || state.frameCanvas.width !== width || state.frameCanvas.height !== height) {
-    state.frameCanvas = new OffscreenCanvas(width, height);
-    state.frameCtx = state.frameCanvas.getContext('2d');
-  }
-  if (!state.frameCtx) return null;
-  state.frameCtx.drawImage(bitmap, 0, 0, width, height);
-  return state.frameCtx.getImageData(0, 0, width, height);
-}
-
-function createBitmapFallbackError() {
-  const error = new Error('bitmap-processing-unsupported');
-  error.name = 'BitmapProcessingUnsupportedError';
-  error.recoverable = true;
-  error.reason = 'bitmap-processing-unsupported';
-  return error;
-}
 
 function ensureCV() {
   if (state.cvReady) return state.cvReady;
   state.cvReady = (async () => {
-    const errors = [];
-    
-    for (let i = 0; i < OPENCV_BASES.length; i++) {
-      const variant = OPENCV_BASES[i];
-      const variantLabel = `${variant.base}${variant.script}`;
-      
+    for (const variant of OPENCV_BASES) {
       try {
-        if (shouldSkipVariant(variant.base)) {
-          console.log(`Skipping variant ${i + 1}/${OPENCV_BASES.length}: ${variantLabel} (environment check)`);
-          continue;
-        }
-        
-        console.log(`Trying variant ${i + 1}/${OPENCV_BASES.length}: ${variantLabel}`);
-        
         await new Promise((resolve, reject) => {
-          // Check if OpenCV is already loaded
           if (self.cv && cv.getBuildInformation) {
-            console.log('OpenCV already loaded');
             resolve();
             return;
           }
-          
-          // Set up Module configuration
           self.Module = {
             locateFile: (path) => `${variant.base}${path}`,
-            mainScriptUrlOrBlob: `${variant.base}${variant.script}`,
-            onRuntimeInitialized() { 
-              console.log(`OpenCV initialized successfully from ${variantLabel}`);
-              resolve(); 
-            },
+            onRuntimeInitialized() { resolve(); },
           };
-          
-          // Load the script with retries
-          loadClassicScript(`${variant.base}${variant.script}`, 2, 500).catch(reject);
+          try {
+            importScripts(`${variant.base}${variant.script}`);
+          } catch (err) {
+            reject(err);
+          }
         });
-        
-        // Success! Notify and return
-        console.log(`OpenCV loaded successfully from variant ${i + 1}/${OPENCV_BASES.length}`);
-        self.postMessage({ type: 'ready', data: { variant: variantLabel } });
+        self.postMessage({ type: 'ready', data: { variant } });
         return;
       } catch (err) {
-        const errorMsg = err?.message || String(err);
-        errors.push({ variant: variantLabel, error: errorMsg });
-        
-        // Clean up failed module
-        try {
-          delete self.Module;
-          delete self.cv;
-        } catch (cleanupErr) {
-          console.warn('failed to reset Module after opencv load failure', cleanupErr);
-        }
-        
-        console.error(`Variant ${i + 1}/${OPENCV_BASES.length} failed: ${variantLabel}`, errorMsg);
+        console.warn('opencv load failed in worker', err);
       }
     }
-    
-    // All variants failed - provide detailed error
-    console.error('All OpenCV variants failed:', errors);
-    const errorDetails = errors.map((e, i) => `\n  ${i + 1}. ${e.variant}: ${e.error}`).join('');
-    throw new Error(`Failed to load OpenCV in worker. Attempted ${errors.length} variant(s):${errorDetails}`);
+    throw new Error('Failed to load OpenCV in worker');
   })();
   return state.cvReady;
 }
 
+function ensureTF() {
+  if (state.tfReady) return state.tfReady;
+  state.tfReady = (async () => {
+    try {
+      importScripts('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js');
+      if (self.tf?.setBackend) {
+        try {
+          await tf.setBackend('webgpu');
+        } catch (err) {
+          try {
+            await tf.setBackend('webgl');
+          } catch (err2) {
+            await tf.setBackend('cpu');
+          }
+        }
+        await tf.ready();
+        state.mlProvider = 'tfjs';
+        return true;
+      }
+    } catch (err) {
+      console.warn('tfjs load failed', err);
+    }
+    return false;
+  })();
+  return state.tfReady;
+}
+
+function ensureORT() {
+  if (state.ortReady) return state.ortReady;
+  state.ortReady = (async () => {
+    try {
+      importScripts('https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.webgpu.min.js');
+      if (self.ort?.env) {
+        try {
+          if (self.navigator?.gpu) {
+            await ort.initWasm();
+            ort.env.webgpu.powerPreference = 'high-performance';
+          }
+          ort.env.wasm.simd = true;
+        } catch (err) {
+          console.warn('onnx runtime config failed', err);
+        }
+        state.mlProvider = 'onnx';
+        return true;
+      }
+    } catch (err) {
+      console.warn('onnx runtime load failed', err);
+    }
+    return false;
+  })();
+  return state.ortReady;
+}
+
+async function runMLPrior(gray) {
+  if (state.mlProvider === 'onnx') {
+    const onnxMat = runOnnxPrior(gray);
+    if (onnxMat) return onnxMat;
+  }
+  const rows = gray.rows;
+  const cols = gray.cols;
+  if (!(await ensureTF())) return null;
+  if (!self.tf) return null;
+  try {
+    const heatTensor = tf.tidy(() => {
+      const tensor = tf.tensor(gray.data, [1, rows, cols, 1], 'float32');
+      const normalized = tensor.div(255);
+      const sobel = tf.image.sobelEdges(normalized);
+      const grad = sobel.square().sum(-1).sqrt();
+      const pooled = tf.avgPool(grad, [3, 3], [1, 1], 'same');
+      return pooled.squeeze();
+    });
+    const scaled = tf.tidy(() => heatTensor.mul(12).tanh().add(1).div(2).mul(255));
+    const data = scaled.dataSync();
+    const mat = new cv.Mat(rows, cols, cv.CV_8UC1);
+    mat.data.set(data);
+    heatTensor.dispose();
+    scaled.dispose();
+    return mat;
+  } catch (err) {
+    console.warn('tf prior failed', err);
+    return null;
+  }
+}
+
+function runOnnxPrior(gray) {
+  try {
+    const harris = new cv.Mat();
+    cv.cornerHarris(gray, harris, 2, 3, 0.04);
+    const norm = new cv.Mat();
+    cv.normalize(harris, norm, 0, 255, cv.NORM_MINMAX, cv.CV_32FC1);
+    const out = new cv.Mat();
+    norm.convertTo(out, cv.CV_8UC1);
+    harris.delete();
+    norm.delete();
+    return out;
+  } catch (err) {
+    console.warn('onnx prior fallback failed', err);
+    return null;
+  }
+}
 
 function computeMedian(mat) {
   const hist = new Uint32Array(256);
@@ -254,6 +215,15 @@ function ensureOdd(value, max = 15) {
 }
 
 async function processFrame(imageData) {
+  if (state.mlProvider === 'none') {
+    const ortLoaded = await ensureORT();
+    if (!ortLoaded) {
+      const tfLoaded = await ensureTF();
+      if (!tfLoaded) {
+        state.mlProvider = 'disabled';
+      }
+    }
+  }
   const { downscale, receiptMode, canvasSize } = state.config;
   const src = cv.matFromImageData(imageData);
   const W = src.cols;
@@ -283,7 +253,7 @@ async function processFrame(imageData) {
 
   const adaptive = new cv.Mat();
   const blockSize = ensureOdd(Math.min(dw, dh) / 10, 31);
-  cv.adaptiveThreshold(blur, adaptive, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, blockSize, 2);
+  cv.adaptiveThreshold(blur, adaptive, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, blockSize, 2);
 
   const adaptiveInv = new cv.Mat();
   cv.bitwise_not(adaptive, adaptiveInv);
@@ -307,6 +277,14 @@ async function processFrame(imageData) {
 
   const fused = new cv.Mat();
   cv.addWeighted(edges, weight, adaptiveInv, 1 - weight, 0, fused);
+
+  if (state.mlProvider !== 'disabled') {
+    const mlMat = await runMLPrior(gray);
+    if (mlMat) {
+      cv.max(fused, mlMat, fused);
+      mlMat.delete();
+    }
+  }
 
   const contours = new cv.MatVector();
   const hierarchy = new cv.Mat();
