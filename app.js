@@ -5,7 +5,7 @@ const OPENCV_CDN = "https://docs.opencv.org/4.x/";
 const TARGET_FPS = 30;
 const MIN_FRAME_INTERVAL = 1000 / TARGET_FPS;
 const OVERLAY_RECOVERY_FPS = 20;
-const DEBUG_RECOVERY_FPS = 18;
+const DEBUG_RECOVERY_FPS = 15;
 const OVERLAY_DROP_FPS = 15;
 const DEBUG_DROP_FPS = 12;
 
