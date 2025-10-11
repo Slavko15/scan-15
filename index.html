@@ -48,6 +48,130 @@
     pointer-events:none; border:1px solid rgba(255,255,255,.15);
   }
   .hidden { display:none !important; }
+  
+  /* Toast Notification System */
+  .toast-container {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: 380px;
+  }
+  .toast {
+    background: linear-gradient(135deg, #1a1d24 0%, #22262c 100%);
+    border: 1px solid #2a2f36;
+    border-radius: 12px;
+    padding: 14px 16px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.4), 0 2px 8px rgba(0,0,0,0.2);
+    display: flex;
+    align-items: start;
+    gap: 12px;
+    animation: slideIn 0.3s ease-out;
+    position: relative;
+    backdrop-filter: blur(10px);
+  }
+  @keyframes slideIn {
+    from { transform: translateX(400px); opacity: 0; }
+    to { transform: translateX(0); opacity: 1; }
+  }
+  @keyframes slideOut {
+    from { transform: translateX(0); opacity: 1; }
+    to { transform: translateX(400px); opacity: 0; }
+  }
+  .toast.removing {
+    animation: slideOut 0.3s ease-in forwards;
+  }
+  .toast-icon {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+  }
+  .toast-content {
+    flex: 1;
+  }
+  .toast-title {
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 3px;
+    color: var(--fg);
+  }
+  .toast-message {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  .toast-progress {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    height: 3px;
+    background: var(--accent);
+    border-radius: 0 0 0 12px;
+    transition: width linear;
+  }
+  .toast.info { border-left: 3px solid #4a9eff; }
+  .toast.info .toast-icon { color: #4a9eff; }
+  .toast.success { border-left: 3px solid var(--ok); }
+  .toast.success .toast-icon { color: var(--ok); }
+  .toast.warning { border-left: 3px solid var(--accent); }
+  .toast.warning .toast-icon { color: var(--accent); }
+  .toast.error { border-left: 3px solid var(--danger); }
+  .toast.error .toast-icon { color: var(--danger); }
+  
+  /* Help Button */
+  .help-btn {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent) 0%, #ffb300 100%);
+    border: 2px solid rgba(255,255,255,0.2);
+    color: #000;
+    font-size: 24px;
+    font-weight: bold;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(255,213,74,0.4);
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.2s;
+  }
+  .help-btn:hover {
+    transform: scale(1.1);
+  }
+  
+  /* Enhanced status indicator */
+  .status {
+    font-size:12px;
+    color:var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    animation: pulse 2s ease-in-out infinite;
+  }
+  .status-dot.active {
+    background: var(--ok);
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
 </style>
 </head>
 <body>
@@ -65,7 +189,7 @@
 
   <div class="row">
     <div class="pill" id="capabilities">Camera: <span id="capsText">checking…</span></div>
-    <div class="status" id="status">Loading OpenCV…</div>
+    <div class="status" id="status"><span class="status-dot" id="statusDot"></span><span>Loading OpenCV…</span></div>
   </div>
 
   <div class="controls">
@@ -88,6 +212,12 @@
   </div>
 </div>
 
+<!-- Toast Container -->
+<div class="toast-container" id="toastContainer"></div>
+
+<!-- Help Button -->
+<button class="help-btn" id="helpBtn" title="How to use this app">?</button>
+
 <!-- Load OpenCV.js (WASM) -->
 <script>
   const OPENCV_BASE = "https://docs.opencv.org/4.x/";
@@ -109,8 +239,11 @@
     btnDownload: document.getElementById('btnDownload'),
     btnStop: document.getElementById('btnStop'),
     status: document.getElementById('status'),
+    statusDot: document.getElementById('statusDot'),
     capsText: document.getElementById('capsText'),
     callout: document.getElementById('callout'),
+    toastContainer: document.getElementById('toastContainer'),
+    helpBtn: document.getElementById('helpBtn'),
   };
 
   let stream = null;
@@ -120,12 +253,147 @@
   let processing = false;
   let ready = false;
   let bestQuad = null; // cached from last frame
+  let toastId = 0;
+  let hasShownWelcome = false;
+  let hasShownDetectionToast = false;
 
   const vCtx = els.view.getContext('2d', { willReadFrequently: true });
   const rCtx = els.result.getContext('2d');
   const bCtx = els.binary.getContext('2d');
 
-  function log(msg){ els.status.textContent = msg; }
+  function log(msg, isActive = false){ 
+    const statusText = els.status.querySelector('span:last-child');
+    if (statusText) statusText.textContent = msg;
+    if (isActive) {
+      els.statusDot.classList.add('active');
+    } else {
+      els.statusDot.classList.remove('active');
+    }
+  }
+
+  // Toast Notification System
+  const toastIcons = {
+    info: '📘',
+    success: '✅',
+    warning: '⚠️',
+    error: '❌',
+    processing: '⚙️',
+    camera: '📷',
+    scan: '📄',
+    opencv: '🔬'
+  };
+
+  function showToast(title, message, type = 'info', duration = 4000) {
+    const id = ++toastId;
+    const toast = document.createElement('div');
+    toast.className = `toast ${type}`;
+    toast.dataset.id = id;
+    
+    const iconType = type === 'info' && (title.includes('OpenCV') || title.includes('Processing')) ? 'opencv' :
+                     type === 'info' && title.includes('Camera') ? 'camera' :
+                     type === 'info' && title.includes('Scan') ? 'scan' :
+                     type;
+    
+    toast.innerHTML = `
+      <div class="toast-icon">${toastIcons[iconType] || toastIcons[type]}</div>
+      <div class="toast-content">
+        <div class="toast-title">${title}</div>
+        <div class="toast-message">${message}</div>
+      </div>
+      <div class="toast-progress" style="width: 100%;"></div>
+    `;
+    
+    els.toastContainer.appendChild(toast);
+    
+    // Animate progress bar
+    if (duration > 0) {
+      const progressBar = toast.querySelector('.toast-progress');
+      setTimeout(() => {
+        progressBar.style.transition = `width ${duration}ms linear`;
+        progressBar.style.width = '0%';
+      }, 10);
+      
+      setTimeout(() => removeToast(id), duration);
+    }
+    
+    return id;
+  }
+
+  function removeToast(id) {
+    const toast = els.toastContainer.querySelector(`[data-id="${id}"]`);
+    if (toast) {
+      toast.classList.add('removing');
+      setTimeout(() => toast.remove(), 300);
+    }
+  }
+
+  function showWelcomeGuide() {
+    if (hasShownWelcome) return;
+    hasShownWelcome = true;
+    
+    setTimeout(() => {
+      showToast(
+        '👋 Welcome to Document Scanner!',
+        'This app uses OpenCV.js to detect and scan documents in real-time. Click the ? button anytime for help.',
+        'info',
+        8000
+      );
+    }, 500);
+    
+    setTimeout(() => {
+      showToast(
+        '📋 How it works',
+        'The scanner uses edge detection, contour analysis, and perspective transformation to capture documents perfectly.',
+        'info',
+        8000
+      );
+    }, 2000);
+  }
+
+  function showHelpGuide() {
+    showToast(
+      '📖 Step 1: Start Camera',
+      'Click "Start Camera" to access your device camera. Allow permissions when prompted.',
+      'info',
+      6000
+    );
+    
+    setTimeout(() => {
+      showToast(
+        '🎯 Step 2: Position Document',
+        'Hold your phone steady over a document. The app will automatically detect edges using OpenCV edge detection.',
+        'info',
+        6000
+      );
+    }, 1500);
+    
+    setTimeout(() => {
+      showToast(
+        '✨ Step 3: Wait for Detection',
+        'When borders appear around your document, the app has found it! This uses contour approximation algorithms.',
+        'info',
+        6000
+      );
+    }, 3000);
+    
+    setTimeout(() => {
+      showToast(
+        '📸 Step 4: Scan',
+        'Tap "Scan" to capture. OpenCV will warp the perspective and enhance the image to look like a professional scan.',
+        'info',
+        6000
+      );
+    }, 4500);
+    
+    setTimeout(() => {
+      showToast(
+        '💾 Step 5: Download',
+        'Review the scanned result below and click "Download" to save your high-quality scan!',
+        'success',
+        6000
+      );
+    }, 6000);
+  }
 
   // Order polygon points TL, TR, BR, BL
   function orderQuad(pts){
@@ -153,14 +421,34 @@
       await track.applyConstraints({ advanced: [{ torch: !!on }]});
       torchOn = !!on;
       els.btnTorch.textContent = torchOn ? 'Torch: On' : 'Torch: Off';
+      showToast(
+        torchOn ? '🔦 Torch Enabled' : '🔦 Torch Disabled',
+        torchOn ? 'Flashlight turned on for better lighting.' : 'Flashlight turned off.',
+        'info',
+        2000
+      );
     } catch(e){
       console.warn('Torch not supported / failed', e);
       log('Torch not supported on this device.');
+      showToast(
+        '❌ Torch Not Available',
+        'Your device does not support flashlight control.',
+        'error',
+        3000
+      );
     }
   }
 
   async function startCamera(){
     if (stream) return;
+    
+    showToast(
+      '📷 Starting Camera',
+      'Requesting camera access... Please allow permissions when prompted.',
+      'info',
+      3000
+    );
+    
     // Prefer environment (rear) camera
     const constraints = {
       audio: false,
@@ -193,11 +481,33 @@
         els.btnTorch.disabled = true;
       }
 
+      showToast(
+        '✅ Camera Active',
+        'Camera started successfully! Position a document in view for automatic detection.',
+        'success',
+        4000
+      );
+      
+      setTimeout(() => {
+        showToast(
+          '🔍 Real-time Detection Active',
+          'OpenCV is now analyzing every frame using edge detection and contour approximation algorithms.',
+          'info',
+          5000
+        );
+      }, 1000);
+
       loop();
-      log('Camera started. Looking for document…');
+      log('Camera started. Looking for document…', true);
     } catch(e){
       console.error(e);
       log('Failed to start camera. Check permissions / HTTPS.');
+      showToast(
+        '❌ Camera Access Denied',
+        'Could not access camera. Please check permissions and ensure you\'re using HTTPS.',
+        'error',
+        6000
+      );
     }
   }
 
@@ -205,6 +515,7 @@
     cancelAnimationFrame(anim);
     anim = null;
     bestQuad = null;
+    hasShownDetectionToast = false;
     if (stream){
       stream.getTracks().forEach(t => t.stop());
       stream = null;
@@ -216,6 +527,13 @@
     els.btnScan.disabled = true;
     els.btnTorch.disabled = true;
     log('Camera stopped.');
+    
+    showToast(
+      '⏹️ Camera Stopped',
+      'Camera feed has been terminated. Click "Start Camera" to resume scanning.',
+      'info',
+      3000
+    );
   }
 
   // Core per-frame processing: detect best 4-point contour
@@ -308,7 +626,17 @@
       vCtx.fill();
 
       els.callout.classList.add('hidden');
-      log('Document detected. Tap “Scan” to capture.');
+      log('Document detected. Tap “Scan” to capture.', true);
+      
+      if (!hasShownDetectionToast) {
+        hasShownDetectionToast = true;
+        showToast(
+          '✅ Document Detected!',
+          'Perfect! Document found using Canny edge detection and contour approximation. Hold steady and tap “Scan”.',
+          'success',
+          5000
+        );
+      }
     } else {
       log('Looking for document…');
       els.callout.classList.remove('hidden');
@@ -322,8 +650,21 @@
   function scanNow(){
     if (!bestQuad) {
       log('No document detected yet — hold steady.');
+      showToast(
+        '⚠️ No Document Detected',
+        'Hold your camera steady over a document. Wait for the yellow border to appear.',
+        'warning',
+        4000
+      );
       return;
     }
+    
+    showToast(
+      '📸 Scan Started',
+      'Capturing document... Processing with OpenCV pipeline.',
+      'info',
+      2000
+    );
     const w = els.view.width, h = els.view.height;
     const src = cv.imread(els.view);
     const q = orderQuad(bestQuad);
@@ -339,6 +680,15 @@
 
     const dstW = Math.round(maxW);
     const dstH = Math.round(maxH);
+
+    setTimeout(() => {
+      showToast(
+        '🔬 Step 1: Perspective Transform',
+        'Using cv.getPerspectiveTransform() to calculate transformation matrix and warp the document to a flat view.',
+        'info',
+        4000
+      );
+    }, 300);
 
     const srcTri = cv.matFromArray(4,1,cv.CV_32FC2, new Float32Array([
       q[0].x, q[0].y,
@@ -357,8 +707,36 @@
     // Enhance: grayscale + mild blur + adaptive threshold to mimic “scan”
     let gray = new cv.Mat();
     cv.cvtColor(warped, gray, cv.COLOR_RGBA2GRAY);
+    
+    setTimeout(() => {
+      showToast(
+        '🎨 Step 2: Grayscale Conversion',
+        'Applying cv.cvtColor() with COLOR_RGBA2GRAY to convert image for better text recognition.',
+        'info',
+        4000
+      );
+    }, 1000);
+    
+    setTimeout(() => {
+      showToast(
+        '✨ Step 3: Gaussian Blur',
+        'Using cv.GaussianBlur() to reduce noise and smooth the image for cleaner threshold results.',
+        'info',
+        4000
+      );
+    }, 1800);
+    
     let blur = new cv.Mat();
     cv.GaussianBlur(gray, blur, new cv.Size(3,3), 0);
+
+    setTimeout(() => {
+      showToast(
+        '⚫⚪ Step 4: Adaptive Threshold',
+        'Applying cv.adaptiveThreshold() to create high-contrast black & white scan. This makes text crisp and clear!',
+        'info',
+        5000
+      );
+    }, 2600);
 
     let bin = new cv.Mat();
     cv.adaptiveThreshold(
@@ -371,8 +749,17 @@
     cv.imshow(els.result, warped);
     cv.imshow(els.binary, bin);
 
+    setTimeout(() => {
+      showToast(
+        '✅ Scan Complete!',
+        'Document processed successfully! Check the results below. You can now download your scan.',
+        'success',
+        5000
+      );
+    }, 3500);
+
     els.btnDownload.disabled = false;
-    log('Scanned.');
+    log('Scanned.', true);
     // cleanup
     src.delete(); warped.delete(); gray.delete(); blur.delete(); bin.delete(); M.delete(); srcTri.delete(); dstTri.delete();
   }
@@ -385,6 +772,13 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
+    
+    showToast(
+      '💾 Download Started',
+      'Your scanned document is being saved. Check your downloads folder!',
+      'success',
+      3000
+    );
   }
 
   // Bind UI
@@ -393,6 +787,7 @@
   els.btnScan.addEventListener('click', scanNow, { passive: true });
   els.btnDownload.addEventListener('click', downloadPNG, { passive: true });
   els.btnTorch.addEventListener('click', () => setTorch(!torchOn), { passive: true });
+  els.helpBtn.addEventListener('click', showHelpGuide, { passive: true });
 
   // OpenCV init gate
   if (window.cv && cv.getBuildInformation) {
