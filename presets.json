@@ -47,6 +47,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.4,
         "contrastStretch": 1,
         "unsharpRadius": 2,
@@ -115,6 +116,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.6,
         "contrastStretch": 1.2,
         "unsharpRadius": 2,
@@ -183,6 +185,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.5,
         "contrastStretch": 2,
         "unsharpRadius": 3,
@@ -251,6 +254,7 @@
         "autoScaleA4": false
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.8,
         "contrastStretch": 2.5,
         "unsharpRadius": 3,
@@ -319,6 +323,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.5,
         "contrastStretch": 1.5,
         "unsharpRadius": 2,
@@ -387,6 +392,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.4,
         "contrastStretch": 0.8,
         "unsharpRadius": 1.5,
@@ -455,6 +461,7 @@
         "autoScaleA4": false
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.6,
         "contrastStretch": 1.8,
         "unsharpRadius": 2.5,
@@ -523,6 +530,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.55,
         "contrastStretch": 1.4,
         "unsharpRadius": 2,
@@ -591,6 +599,7 @@
         "autoScaleA4": true
       },
       "post": {
+        "paperEnhance": true,
         "sharpen": 0.35,
         "contrastStretch": 0.6,
         "unsharpRadius": 1.8,

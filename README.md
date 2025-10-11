@@ -46,6 +46,7 @@ Each control belongs to the stage in which it is applied inside `pipeline.js`.
 | Quad & Warp | Warp width/height | Output warp size (pixels). |
 | Quad & Warp | Border mode | Warp border handling (`constant` or `replicate`). |
 | Quad & Warp | Auto scale to A4 | Fits warp dimensions to approximate A4 ratio. |
+| Post-Enhance | Paper enhance | Adaptive whitening + smoothing for a cleaner grayscale document base. |
 | Post-Enhance | Sharpen amount | Strength for `addWeighted` sharpening. |
 | Post-Enhance | Contrast stretch % | Histogram clipping before remap. |
 | Post-Enhance | Unsharp radius/amount/threshold | Unsharp mask parameters. |

@@ -53,6 +53,46 @@ function applyGamma(mat, gamma) {
   lookUp.delete();
 }
 
+function applyPaperEnhancement(mat) {
+  const gray = new cv.Mat();
+  cv.cvtColor(mat, gray, cv.COLOR_RGBA2GRAY, 0);
+
+  const grayFloat = new cv.Mat();
+  gray.convertTo(grayFloat, cv.CV_32F);
+
+  const background = new cv.Mat();
+  const sigma = Math.max(Math.max(mat.cols, mat.rows) / 24, 3);
+  cv.GaussianBlur(grayFloat, background, new cv.Size(0, 0), sigma, sigma, cv.BORDER_REPLICATE);
+
+  const epsilon = new cv.Mat(background.rows, background.cols, background.type(), new cv.Scalar(1e-3));
+  cv.add(background, epsilon, background);
+  epsilon.delete();
+
+  const normalizedFloat = new cv.Mat();
+  cv.divide(grayFloat, background, normalizedFloat);
+  cv.normalize(normalizedFloat, normalizedFloat, 0, 255, cv.NORM_MINMAX);
+
+  const normalized = new cv.Mat();
+  normalizedFloat.convertTo(normalized, cv.CV_8U);
+
+  const smoothed = new cv.Mat();
+  cv.bilateralFilter(normalized, smoothed, 5, 50, 50, cv.BORDER_DEFAULT);
+
+  const denoised = new cv.Mat();
+  cv.medianBlur(smoothed, denoised, 3);
+  cv.equalizeHist(denoised, denoised);
+
+  cv.cvtColor(denoised, mat, cv.COLOR_GRAY2RGBA, 0);
+
+  gray.delete();
+  grayFloat.delete();
+  background.delete();
+  normalizedFloat.delete();
+  normalized.delete();
+  smoothed.delete();
+  denoised.delete();
+}
+
 function drawContoursToMat(mat, contours, color) {
   if (!contours?.length) return;
   const rgba = new cv.Mat(mat.rows, mat.cols, cv.CV_8UC4, new cv.Scalar(0, 0, 0, 255));
@@ -455,7 +495,19 @@ export class DocumentPipeline {
 
   enhanceWarp(warped, settings) {
     const mat = warped.clone();
-    const { sharpen, contrastStretch, unsharpRadius, unsharpAmount, unsharpThreshold, clahe } = settings.post;
+    const {
+      sharpen,
+      contrastStretch,
+      unsharpRadius,
+      unsharpAmount,
+      unsharpThreshold,
+      clahe,
+      paperEnhance
+    } = settings.post;
+
+    if (paperEnhance !== false) {
+      applyPaperEnhancement(mat);
+    }
 
     if (contrastStretch > 0) {
       const channels = new cv.MatVector();
