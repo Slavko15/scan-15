@@ -270,13 +270,20 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
             return;
           }
           window.Module = {
-            locateFile: (path) => path.endsWith('.wasm') ? `${variant.base}${path}` : `${variant.base}${path}`,
+            locateFile: (path) => `${variant.base}${path}`,
+            mainScriptUrlOrBlob: `${variant.base}${variant.script}`,
             onRuntimeInitialized() { resolve(); },
           };
           const script = document.createElement('script');
           script.src = `${variant.base}${variant.script}`;
           script.async = true;
-          script.onerror = () => reject(new Error(`Failed to load ${variant.script}`));
+          if (/^https?:\/\//.test(variant.base)) {
+            script.crossOrigin = 'anonymous';
+          }
+          script.onerror = () => {
+            script.remove();
+            reject(new Error(`Failed to load ${variant.script}`));
+          };
           document.head.appendChild(script);
         });
         state.hasSIMD = Boolean(variant?.label?.includes('simd'));
@@ -284,6 +291,9 @@ import { RECEIPT_FIXTURES, buildFixtureQuad } from './receipt-fixtures.js';
         if (typeof onReady === 'function') onReady();
         return;
       } catch (err) {
+        if (typeof window !== 'undefined') {
+          delete window.Module;
+        }
         logEvent('opencv-variant-failed', { variant: variant.label, error: err?.message });
       }
     }

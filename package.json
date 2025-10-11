@@ -5,12 +5,9 @@
   "scripts": {
     "test": "node --test",
     "test:scanner": "node --test tests/static-fixture-flow.test.js",
-    "test:scanner:ci": "PW_TEST_SUITE=scanner node --test tests/static-fixture-flow.test.js",
-    "playwright:browsers": "npx playwright install chromium",
-    "playwright:browsers:ci": "node ./scripts/install-playwright-browsers.mjs"
+    "test:scanner:ci": "PW_TEST_SUITE=scanner node --test tests/static-fixture-flow.test.js"
   },
   "devDependencies": {
-    "jpeg-js": "^0.4.4",
-    "playwright": "^1.42.0"
+    "jpeg-js": "^0.4.4"
   }
 }

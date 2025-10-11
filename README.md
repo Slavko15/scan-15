@@ -15,7 +15,7 @@ Web-based receipt scanner prototype powered by OpenCV.js.
 npm test
 ```
 
-### Playwright scanner regression suite
+### Scanner regression suite
 
 Install Node.js dependencies first:
 
@@ -23,49 +23,21 @@ Install Node.js dependencies first:
 npm install
 ```
 
-Then choose one of the following browser setup options:
-
-**A. Local Node.js install (no system packages required)**
-
-```bash
-npm run playwright:browsers
-```
-
-**B. Docker wrapper (bypasses host dependency issues)**
-
-```bash
-docker run --rm -it \
-  -v "$(pwd)":/workspace \
-  -w /workspace \
-  mcr.microsoft.com/playwright:v1.42.0-focal \
-  npm run test:scanner
-```
-
-Run the scanner suite locally with:
+Run the Node.js-based scanner regression suite with:
 
 ```bash
 npm run test:scanner
 ```
 
-The CI workflow executes the stricter variant:
+This suite includes an optional camera pipeline regression that dynamically imports Playwright. If Playwright is not installed, the test will be skipped automatically. To exercise the full pipeline, install Playwright manually:
+
+```bash
+npm install --save-dev playwright
+npx playwright install
+```
+
+For CI environments, use the stricter variant:
 
 ```bash
 npm run test:scanner:ci
 ```
-
-CI also provisions browsers with:
-
-```bash
-npm run playwright:browsers:ci
-```
-
-This command installs all Playwright browsers on Linux runners (with a Chromium-only fallback when system dependencies cannot be fetched) while skipping the extra packages on macOS and Windows.
-
-## Troubleshooting
-
-### `npx playwright install --with-deps` fails with apt 403 errors
-
-Some environments block the Debian/Ubuntu repositories that `--with-deps` uses to install system libraries. Use one of the following workarounds:
-
-* Run the Docker-based workflow from option B above to execute tests inside the official Playwright image.
-* Skip the `--with-deps` flag and rely on `npm run playwright:browsers`, which installs only the Playwright-managed Chromium browser.
