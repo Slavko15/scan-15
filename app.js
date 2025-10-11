@@ -96,6 +96,27 @@
     }, 2500);
   }
 
+  function formatPercent(value) {
+    return `${(value * 100).toFixed(1)}%`;
+  }
+
+  function formatDetectionDiagnostics(diag) {
+    if (!diag) return '';
+    const parts = [];
+    if (diag.sawQuad === false) parts.push('✗ quad');
+    else if (diag.sawQuad) parts.push('✓ quad');
+    if (Number.isFinite(diag.areaRatio)) {
+      parts.push(`${diag.areaPass ? '✓' : '✗'} area ${formatPercent(diag.areaRatio)}/${formatPercent(MIN_DOC_AREA_RATIO)}`);
+    }
+    if (Number.isFinite(diag.fillRatio)) {
+      parts.push(`${diag.fillPass ? '✓' : '✗'} fill ${formatPercent(diag.fillRatio)}/${formatPercent(MIN_RECT_FILL_RATIO)}`);
+    }
+    if (Number.isFinite(diag.brightness)) {
+      parts.push(`${diag.brightnessPass ? '✓' : '✗'} bright ${Math.round(diag.brightness)}/${MIN_DOC_BRIGHTNESS}`);
+    }
+    return parts.filter(Boolean).join(', ');
+  }
+
   // Refs
   const els = {
     video: document.getElementById('video'),
@@ -120,6 +141,7 @@
   // State
   let stream = null, track = null, torchOn = false, timer = null;
   let bestQuad = null, lastWarpOK = false;
+  let lastDetectDiagnostics = null;
 
   function updateDetectionOverlay(points) {
     const overlay = els.detectOverlay;
@@ -199,6 +221,7 @@
     updateDetectionOverlay(null);
     bestQuad = null;
     lastWarpOK = false;
+    lastDetectDiagnostics = null;
   }
 
   async function toggleTorch() {
@@ -279,6 +302,16 @@
       const contours = new cv.MatVector(), hierarchy = new cv.Mat();
       cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
       let best = null, bestScore = 0;
+      let bestDiagCandidate = null;
+      let sawQuad = false;
+      const debugMetrics = {
+        bestAreaRatio: 0,
+        bestFillRatio: 0,
+        bestBrightness: 0,
+        areaPass: false,
+        fillPass: false,
+        brightnessPass: false
+      };
       for (let i=0;i<contours.size();i++) {
         const cnt = contours.get(i);
         const peri = cv.arcLength(cnt, true);
@@ -286,13 +319,18 @@
         cv.approxPolyDP(cnt, approx, 0.02 * peri, true);
         let keepApprox = false;
         if (approx.rows === 4) {
+          sawQuad = true;
           const area = cv.contourArea(approx);
           const areaRatio = area / (dw * dh);
+          debugMetrics.bestAreaRatio = Math.max(debugMetrics.bestAreaRatio, areaRatio);
           if (areaRatio >= MIN_DOC_AREA_RATIO) {
+            debugMetrics.areaPass = true;
             const rect = cv.boundingRect(approx);
             const rectArea = rect.width * rect.height;
             const fillRatio = rectArea ? area / rectArea : 0;
+            debugMetrics.bestFillRatio = Math.max(debugMetrics.bestFillRatio, fillRatio);
             if (fillRatio >= MIN_RECT_FILL_RATIO) {
+              debugMetrics.fillPass = true;
               const mask = cv.Mat.zeros(dh, dw, cv.CV_8UC1);
               const pts = new cv.MatVector();
               pts.push_back(approx);
@@ -300,6 +338,8 @@
               const mean = cv.mean(gray, mask)[0];
               mask.delete();
               pts.delete();
+              debugMetrics.bestBrightness = Math.max(debugMetrics.bestBrightness, mean);
+              if (mean >= MIN_DOC_BRIGHTNESS) debugMetrics.brightnessPass = true;
               const brightnessScore = Math.max(0, (mean - MIN_DOC_BRIGHTNESS) / (255 - MIN_DOC_BRIGHTNESS));
               if (brightnessScore > 0) {
                 const score = area * fillRatio * brightnessScore;
@@ -308,6 +348,15 @@
                   best = approx;
                   bestScore = score;
                   keepApprox = true;
+                  bestDiagCandidate = {
+                    areaRatio,
+                    fillRatio,
+                    brightness: mean,
+                    areaPass: true,
+                    fillPass: true,
+                    brightnessPass: true,
+                    sawQuad: true
+                  };
                 }
               }
             }
@@ -317,6 +366,28 @@
         cnt.delete();
       }
       hierarchy.delete(); contours.delete();
+
+      if (best) {
+        lastDetectDiagnostics = bestDiagCandidate ?? {
+          areaRatio: debugMetrics.bestAreaRatio,
+          fillRatio: debugMetrics.bestFillRatio,
+          brightness: debugMetrics.bestBrightness,
+          areaPass: true,
+          fillPass: true,
+          brightnessPass: true,
+          sawQuad: true
+        };
+      } else {
+        lastDetectDiagnostics = {
+          areaRatio: debugMetrics.bestAreaRatio,
+          fillRatio: debugMetrics.bestFillRatio,
+          brightness: debugMetrics.bestBrightness,
+          areaPass: debugMetrics.areaPass,
+          fillPass: debugMetrics.fillPass,
+          brightnessPass: debugMetrics.brightnessPass,
+          sawQuad: sawQuad ? true : false
+        };
+      }
 
       vCtx.lineWidth = 3; vCtx.strokeStyle = 'rgba(255,221,0,0.95)';
       if (best) {
@@ -346,6 +417,7 @@
       updateDetectionOverlay(null);
       bestQuad = null;
       lastWarpOK = false;
+      lastDetectDiagnostics = null;
     }
   }
 
@@ -360,8 +432,10 @@
 
   async function captureAndCrop() {
     if (!bestQuad) {
-      flashStatus('No document detected — hold steady.');
-      showToast('No document detected — hold steady.', 'error');
+      const baseMessage = 'No document detected — hold steady.';
+      flashStatus(baseMessage);
+      const debugDetails = formatDetectionDiagnostics(lastDetectDiagnostics);
+      showToast(debugDetails ? `${baseMessage} (${debugDetails})` : baseMessage, 'error');
       return;
     }
 
