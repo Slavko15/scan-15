@@ -53,6 +53,7 @@ const guideHandleContainer = document.getElementById("guideHandles");
 const guideHandles = document.querySelectorAll("#guideHandles .handle");
 if (guideHandleContainer) {
   guideHandleContainer.dataset.interactive = "false";
+  guideHandleContainer.dataset.visible = "false";
 }
 const statusLabel = document.getElementById("statusLabel");
 const captureBtn = document.getElementById("captureBtn");
@@ -230,6 +231,19 @@ function toggleFilterPanel() {
 function updateFlowUI(screen) {
   if (scannerApp) {
     scannerApp.dataset.screen = screen;
+    if (screen === "preview") {
+      scannerApp.dataset.status = "preview";
+      if (statusLabel) {
+        statusLabel.textContent = adjustActive
+          ? "Fine-tune the corners of your scan"
+          : "Preview ready — upload or adjust";
+      }
+    } else if (screen === "live" && scannerApp.dataset.status === "preview") {
+      scannerApp.dataset.status = "search";
+      if (statusLabel) {
+        statusLabel.textContent = "Align your document within the frame";
+      }
+    }
   }
   if (saveBtn) {
     if (screen === "preview") {
@@ -269,9 +283,9 @@ function updateFlowUI(screen) {
     controlHint.textContent =
       screen === "preview"
         ? adjustActive
-          ? "Drag the corners, then tap Done to continue."
-          : "Upload your scan, edit the area, adjust filters, or retrace."
-        : "Capture a document, import a file, or enable the flash.";
+          ? "Drag each corner to refine the scan, then upload or retrace."
+          : "Upload, tweak the area, try filters, or retrace."
+        : "Snap a scan, pick a file, or turn on the light.";
   }
 }
 
@@ -528,7 +542,14 @@ function orderClockwise(points) {
 }
 
 function drawGuide(quad, confident, displayRect) {
-  if (!quad || !displayRect?.width || !displayRect?.height) return;
+  if (!overlayCtx || !videoEl) return;
+  if (!quad || quad.length !== 4 || !displayRect?.width || !displayRect?.height) {
+    if (guideHandleContainer) {
+      guideHandleContainer.dataset.visible = "false";
+    }
+    return;
+  }
+
   const videoWidth = videoEl.videoWidth;
   const videoHeight = videoEl.videoHeight;
   if (!videoWidth || !videoHeight) return;
@@ -537,49 +558,83 @@ function drawGuide(quad, confident, displayRect) {
   const offsetX = (displayRect.width - videoWidth * scale) / 2;
   const offsetY = (displayRect.height - videoHeight * scale) / 2;
 
-  const color = confident ? "rgba(46,204,113,0.95)" : "rgba(255, 220, 64, 0.9)";
-  overlayCtx.lineWidth = 3;
-  overlayCtx.strokeStyle = color;
+  const now = performance.now();
+  const pulse = (Math.sin(now / (confident ? 720 : 480)) + 1) / 2;
+  const strokeColor = confident
+    ? `rgba(121, 255, 210, ${0.55 + pulse * 0.3})`
+    : `rgba(94, 169, 255, ${0.45 + pulse * 0.3})`;
+  const cornerColor = confident
+    ? `rgba(121, 255, 210, ${0.6 + pulse * 0.3})`
+    : `rgba(94, 169, 255, ${0.55 + pulse * 0.25})`;
+  const shadowColor = confident ? "rgba(121, 255, 210, 0.45)" : "rgba(94, 169, 255, 0.35)";
+
+  overlayCtx.save();
+  overlayCtx.lineJoin = "round";
+  overlayCtx.lineCap = "round";
+  overlayCtx.lineWidth = confident ? 3.4 : 2.8;
+  overlayCtx.strokeStyle = strokeColor;
+  overlayCtx.shadowColor = shadowColor;
+  overlayCtx.shadowBlur = 22 * (0.55 + pulse * 0.35);
+  overlayCtx.setLineDash([14, 14]);
+  overlayCtx.lineDashOffset = -(now / 20);
 
   overlayCtx.beginPath();
-  quad.forEach((pt, idx) => {
-    const x = pt.x * scale + offsetX;
-    const y = pt.y * scale + offsetY;
-    if (idx === 0) overlayCtx.moveTo(x, y);
-    else overlayCtx.lineTo(x, y);
+  const screenPoints = quad.map((pt) => ({
+    x: pt.x * scale + offsetX,
+    y: pt.y * scale + offsetY
+  }));
+  screenPoints.forEach((pt, idx) => {
+    if (idx === 0) overlayCtx.moveTo(pt.x, pt.y);
+    else overlayCtx.lineTo(pt.x, pt.y);
   });
   overlayCtx.closePath();
   overlayCtx.stroke();
 
+  overlayCtx.shadowBlur = 0;
+  overlayCtx.setLineDash([]);
+  overlayCtx.fillStyle = cornerColor;
+  const cornerRadius = confident ? 6 + pulse * 2.2 : 5 + pulse * 1.8;
+  screenPoints.forEach((pt) => {
+    overlayCtx.beginPath();
+    overlayCtx.arc(pt.x, pt.y, cornerRadius, 0, Math.PI * 2);
+    overlayCtx.fill();
+  });
+
+  overlayCtx.restore();
+
   guideHandles.forEach((handle, idx) => {
-    const pt = quad[idx];
-    const left = ((pt.x * scale + offsetX) / displayRect.width) * 100;
-    const top = ((pt.y * scale + offsetY) / displayRect.height) * 100;
+    const pt = screenPoints[idx];
+    const left = (pt.x / displayRect.width) * 100;
+    const top = (pt.y / displayRect.height) * 100;
     handle.style.left = `${left}%`;
     handle.style.top = `${top}%`;
-    handle.dataset.state = confident ? "ready" : "";
+    handle.dataset.state = confident ? "steady" : "tracking";
   });
-  guideHandleContainer.dataset.interactive = "false";
+  if (guideHandleContainer) {
+    guideHandleContainer.dataset.visible = "true";
+    guideHandleContainer.dataset.state = confident ? "steady" : "tracking";
+    guideHandleContainer.dataset.interactive = "false";
+  }
 }
 
 function updateStatus(confident, lowFps = false, calibrating = false) {
   if (confident) {
-    statusLabel.textContent = "Document detected";
+    statusLabel.textContent = "Hold steady — ready to capture";
     if (scannerApp) {
       scannerApp.dataset.status = "ready";
     }
   } else if (calibrating) {
-    statusLabel.textContent = "Calibrating detection…";
+    statusLabel.textContent = "Hold steady while we fine-tune";
     if (scannerApp) {
       scannerApp.dataset.status = "calibrating";
     }
   } else if (lowFps) {
-    statusLabel.textContent = "Stabilizing camera…";
+    statusLabel.textContent = "Improving camera clarity…";
     if (scannerApp) {
       scannerApp.dataset.status = "calibrating";
     }
   } else {
-    statusLabel.textContent = "Searching for document…";
+    statusLabel.textContent = "Align your document within the frame";
     if (scannerApp) {
       scannerApp.dataset.status = "search";
     }
@@ -819,6 +874,12 @@ function resetLiveDetection() {
   clearAutoCaptureTimer();
   autoCapturePending = false;
   detectionWorker?.postMessage({ type: "reset" });
+  if (guideHandleContainer) {
+    guideHandleContainer.dataset.visible = "false";
+  }
+  guideHandles.forEach((handle) => {
+    handle.dataset.state = "tracking";
+  });
 }
 
 function clearAutoCaptureTimer() {
@@ -1161,6 +1222,9 @@ function switchScreen(screen) {
     if (previewControls) previewControls.hidden = false;
     overlayCtx.setTransform(1, 0, 0, 1, 0, 0);
     overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    if (guideHandleContainer) {
+      guideHandleContainer.dataset.visible = "false";
+    }
     updateFlowUI("preview");
   } else {
     liveMode = true;
