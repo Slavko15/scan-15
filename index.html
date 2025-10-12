@@ -4,6 +4,7 @@
 <script>const OPENCV_BASE="https://docs.opencv.org/4.x/";window.Module={locateFile:(p)=>p.endsWith(".wasm")?OPENCV_BASE+p:p};</script>
 <script defer src="https://docs.opencv.org/4.x/opencv.js"></script>
 <script defer src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
 <script defer src="app.js"></script></head><body>
 <header class="app-header"><h1>Scan</h1><div id="status" role="status" aria-live="polite">Loading camera…</div></header>
 <main class="viewport"><video id="cam" playsinline autoplay muted></video><canvas id="overlay"></canvas>

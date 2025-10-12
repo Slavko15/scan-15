@@ -20,6 +20,8 @@ const els = {
   flash: document.getElementById('flash'),
   optEnhance: document.getElementById('optEnhance'),
   optShadow: document.getElementById('optShadow'),
+  optHiRes: document.getElementById('optHiRes'),
+  optSR: document.getElementById('optSR'),
   // Filters
   fOriginal: document.getElementById('fOriginal'),
   fGray: document.getElementById('fGray'),
@@ -28,6 +30,9 @@ const els = {
 
 let stream=null, track=null, detectorRunning=false;
 let lastQuad=null, stableCount=0, autoMode=false, croppedCanvas=null;
+let detScale = {sx:1, sy:1}; // map detection coords -> full-res
+let smoothQuad=null; const SMOOTH_ALPHA=0.25; // EMA smoothing
+let lockActive=false; let lockFrames=0; const LOCK_HYST=12;
 let editMode=false, editQuad=null, dragIdx=-1;
 let tWorker=null; // persistent Tesseract worker
 let filterMode='original';
@@ -141,6 +146,7 @@ function loop(){
   const vw=els.cam.videoWidth, vh=els.cam.videoHeight;
   const maxDim=1280; const scale=Math.min(1, maxDim/Math.max(vw,vh));
   const dw=Math.round(vw*scale), dh=Math.round(vh*scale);
+  detScale = { sx: vw/dw, sy: vh/dh };
   const temp=document.createElement('canvas'); temp.width=dw; temp.height=dh;
   const tctx=temp.getContext('2d',{willReadFrequently:true}); tctx.drawImage(els.cam,0,0,dw,dh);
   let src=cv.imread(temp);
@@ -185,9 +191,22 @@ function captureWithQuad(quad){
     srcMat.delete(); dstMat.delete(); srcPts.delete(); dstPts.delete(); M.delete();
     croppedCanvas=dstCanvas;
   }
+  // Hi-Res toggle: if OFF, downscale to ~1600 on long edge for speed
+  if (els.optHiRes && !els.optHiRes.checked) {
+    const maxEdge = 1600; const s = Math.min(1, maxEdge / Math.max(croppedCanvas.width, croppedCanvas.height));
+    if (s < 1) {
+      const d = document.createElement('canvas'); d.width = Math.round(croppedCanvas.width*s); d.height = Math.round(croppedCanvas.height*s);
+      const c = d.getContext('2d'); c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.drawImage(croppedCanvas, 0, 0, d.width, d.height); croppedCanvas = d;
+    }
+  }
   // Auto enhance + shadow removal
   if(els.optEnhance && els.optEnhance.checked){ try{ croppedCanvas = enhanceAuto(croppedCanvas);}catch(e){console.warn(e);} }
   if(els.optShadow && els.optShadow.checked){ try{ croppedCanvas = removeShadow(croppedCanvas);}catch(e){console.warn(e);} }
+  // Super-res toggle: upscale 2x after enhancement if ON
+  if (els.optSR && els.optSR.checked) {
+    try { croppedCanvas = await superRes2x(croppedCanvas); } catch(e){ console.warn('superRes2x failed', e); }
+  }
   // Preview
   els.preview.width=croppedCanvas.width; els.preview.height=croppedCanvas.height;
   renderPreview();
@@ -215,17 +234,128 @@ function renderPreview(){
   }
 }
 
+
+
+// ===== ESRGAN-Lite (TFJS) Integration =====
+// Provide your hosted TFJS model URL here (ends with model.json)
+const ESRGAN_MODEL_URL = window.ESRGAN_MODEL_URL || ""; // e.g., "https://your.cdn/esrgan2x/model.json"
+let esrganModel = null;
+let esrganScale = 2; // expected upscale factor of the model (2 or 4)
+
+async function loadEsrgan(){
+  if (!ESRGAN_MODEL_URL) return null;
+  if (!window.tf) throw new Error("TFJS not loaded");
+  if (esrganModel) return esrganModel;
+  try{
+    esrganModel = await tf.loadGraphModel(ESRGAN_MODEL_URL);
+    // Try to infer scale by a dummy run shape if model has metadata; otherwise default 2x
+    esrganScale = 2;
+    return esrganModel;
+  }catch(e){
+    console.warn("Failed to load ESRGAN model:", e);
+    esrganModel = null;
+    return null;
+  }
+}
+
+// Tile-based ESRGAN inference to avoid OOM; returns a canvas
+async function esrganUpscaleCanvas(canvas, tile=256, overlap=16){
+  const model = await loadEsrgan();
+  if (!model) throw new Error("ESRGAN model not available");
+
+  await tf.nextFrame();
+  const srcW = canvas.width, srcH = canvas.height;
+  const dstW = srcW * esrganScale, dstH = srcH * esrganScale;
+  const outCanvas = document.createElement('canvas'); outCanvas.width = dstW; outCanvas.height = dstH;
+  const outCtx = outCanvas.getContext('2d');
+  const tfImg = tf.browser.fromPixels(canvas).toFloat().div(255.0);
+
+  const step = tile - overlap*2;
+  for (let y=0; y<srcH; y+=step){
+    for (let x=0; x<srcW; x+=step){
+      const x0 = Math.max(0, x - overlap);
+      const y0 = Math.max(0, y - overlap);
+      const x1 = Math.min(srcW, x + tile - overlap);
+      const y1 = Math.min(srcH, y + tile - overlap);
+      const w = x1 - x0, h = y1 - y0;
+
+      const patch = tfImg.slice([y0, x0, 0], [h, w, 3]).expandDims(0); // NHWC
+      let pred = model.execute ? model.execute(patch) : await model.predict(patch);
+      if (Array.isArray(pred)) pred = pred[0];
+      // Expect output in 0..1, NHWC, size h*scale x w*scale
+      const predSqueezed = pred.squeeze().clipByValue(0,1);
+      const upW = Math.round(w * esrganScale), upH = Math.round(h * esrganScale);
+      const upPixels = await tf.browser.toPixels(predSqueezed);
+      const tmp = document.createElement('canvas'); tmp.width = upW; tmp.height = upH;
+      const ictx = tmp.getContext('2d');
+      const imgData = new ImageData(new Uint8ClampedArray(upPixels), upW, upH);
+      ictx.putImageData(imgData, 0, 0);
+
+      // Destination position (scaled, subtract overlap*scale on inner tiles)
+      const dx = Math.round(x0 * esrganScale);
+      const dy = Math.round(y0 * esrganScale);
+      outCtx.drawImage(tmp, dx, dy);
+
+      patch.dispose(); pred.dispose(); predSqueezed.dispose();
+      await tf.nextFrame();
+    }
+  }
+  tfImg.dispose();
+  return outCanvas;
+}
+
+// ===== Hi-Res & Super-resolution =====
+async function superRes2x(canvas){
+  try{
+    const model = await loadEsrgan();
+    if (model) {
+      const up = await esrganUpscaleCanvas(canvas, 256, 16);
+      return unsharpCanvas(up, 0.8, 0.25);
+    }
+  }catch(e){ console.warn('ESRGAN failed, fallback to TFJS resize/canvas upscale', e); }
+  // TFJS bilinear fallback
+  try {
+    if (window.tf) {
+      const t = tf.browser.fromPixels(canvas);
+      const up = tf.image.resizeBilinear(t, [canvas.height*2, canvas.width*2], true);
+      const out = await tf.browser.toPixels(up);
+      const dst = document.createElement('canvas'); dst.width=canvas.width*2; dst.height=canvas.height*2;
+      const ctx = dst.getContext('2d'); const imgData = new ImageData(new Uint8ClampedArray(out), dst.width, dst.height);
+      ctx.putImageData(imgData, 0, 0);
+      t.dispose(); up.dispose();
+      return unsharpCanvas(dst, 1.0, 0.35);
+    }
+  } catch(e){ console.warn('TFJS fallback failed', e); }
+  // Canvas fallback
+  const dst = document.createElement('canvas'); dst.width=canvas.width*2; dst.height=canvas.height*2;
+  const ctx = dst.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, dst.width, dst.height);
+  return unsharpCanvas(dst, 1.0, 0.35);
+}
+
+function unsharpCanvas(canvas, sigma=1.2, amount=0.4){
+  // OpenCV-based unsharp mask
+  const src = cv.imread(canvas);
+  const blur = new cv.Mat(); cv.GaussianBlur(src, blur, new cv.Size(0,0), sigma);
+  const sharp = new cv.Mat(); cv.addWeighted(src, 1+amount, blur, -amount, 0, sharp);
+  const out = document.createElement('canvas'); out.width = canvas.width; out.height = canvas.height;
+  cv.imshow(out, sharp);
+  src.delete(); blur.delete(); sharp.delete();
+  return out;
+}
+
 // Enhance & shadow removal
 function enhanceAuto(canvas){
   const src = cv.imread(canvas);
   const gray=new cv.Mat(); cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
-  const eq=new cv.Mat(); cv.equalizeHist(gray,eq);
-  const adj=new cv.Mat(); cv.convertScaleAbs(eq,adj,1.15,5);
+  const clahe = new cv.CLAHE(2.0, new cv.Size(8,8));
+  const eq=new cv.Mat(); clahe.apply(gray, eq);
+  const adj=new cv.Mat(); cv.convertScaleAbs(eq,adj,1.10,3);
   const blur=new cv.Mat(); cv.GaussianBlur(adj,blur,new cv.Size(0,0),1.5);
   const sharp=new cv.Mat(); cv.addWeighted(adj,1.4,blur,-0.4,0,sharp);
   const rgba=new cv.Mat(); cv.cvtColor(sharp,rgba,cv.COLOR_GRAY2RGBA);
   const out=document.createElement('canvas'); out.width=canvas.width; out.height=canvas.height; cv.imshow(out, rgba);
-  src.delete(); gray.delete(); eq.delete(); adj.delete(); blur.delete(); sharp.delete(); rgba.delete();
+  clahe.delete(); src.delete(); gray.delete(); eq.delete(); adj.delete(); blur.delete(); sharp.delete(); rgba.delete();
   return out;
 }
 function removeShadow(canvas){
@@ -281,7 +411,8 @@ async function runOcr(){
   if(!croppedCanvas) return;
   try{
     els.status.textContent = tWorker ? 'OCR recognizing…' : 'OCR loading…';
-    if(!tWorker){ tWorker = await Tesseract.createWorker('eng'); }
+    if(!tWorker){ tWorker = await Tesseract.createWorker('eng', 1);
+      await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' }); }
     const { data:{ text } } = await tWorker.recognize(croppedCanvas);
     els.ocrText.value = text.trim();
     els.status.textContent='OCR done';
@@ -303,7 +434,10 @@ function saveJpg(){
   const a=document.createElement('a'); a.download='scan.jpg'; a.href=croppedCanvas.toDataURL('image/jpeg',0.9); a.click(); if(els.backdrop) els.backdrop.hidden=true; }
 
 function wire(){
-  els.btnCapture.addEventListener('click',()=>captureWithQuad(lastQuad));
+  els.btnCapture.addEventListener('click',()=>{
+    const q = smoothQuad ? smoothQuad.map(p=>({x:p.x*detScale.sx, y:p.y*detScale.sy})) : lastQuad;
+    captureWithQuad(q);
+  });
   els.btnRetake.addEventListener('click',()=>{ els.sheet.hidden=true; if(els.backdrop) els.backdrop.hidden=true; });
   els.btnSave.addEventListener('click',saveJpg);
   els.btnTorch.addEventListener('click',toggleTorch);
@@ -322,7 +456,7 @@ function wire(){
 
 function boot(){
   const cvReady = new Promise(res=>{ if(window.cv && cv.getBuildInformation) return res(); const t=setInterval(()=>{ if(window.cv && cv.getBuildInformation){ clearInterval(t); res(); } },50); });
-  Promise.all([initCamera(), cvReady]).then(async ()=>{ detectorRunning=true; requestAnimationFrame(loop); try{ tWorker = await Tesseract.createWorker('eng'); els.status.textContent='Camera & OCR ready'; }catch(e){} });
+  Promise.all([initCamera(), cvReady]).then(async ()=>{ detectorRunning=true; requestAnimationFrame(loop); try{ tWorker = await Tesseract.createWorker('eng', 1); await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' }); els.status.textContent='Camera & OCR ready'; }catch(e){} });
   wire(); setFilter('original');
 }
 
