@@ -8,13 +8,9 @@
   </head>
   <body>
     <div class="scanner-app" data-screen="live">
-      <header class="top-bar" role="presentation">
-        <div class="top-bar__center" aria-live="polite" aria-atomic="true">
-          <div class="capture-status" id="captureStatus">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span id="statusLabel">Looking for document…</span>
-          </div>
-        </div>
+      <header class="flow-banner" id="captureStatus" role="status" aria-live="polite" aria-atomic="true">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="statusLabel" class="flow-banner__text">Align your document within the frame</span>
       </header>
       <main class="stage" role="main">
         <section class="live-screen" id="liveScreen" aria-label="Live camera" data-active="true">
@@ -69,15 +65,16 @@
       <footer class="controls">
         <div class="controls-row controls-row--live" data-screen="live">
           <button class="control-pill" id="galleryBtn" type="button">
-            <span class="pill-icon" aria-hidden="true">📁</span>
-            <span class="pill-label">Import</span>
+            <span class="pill-icon" aria-hidden="true">🗂️</span>
+            <span class="pill-label">Files</span>
           </button>
           <button class="capture-btn" id="captureBtn" type="button" aria-label="Capture scan">
             <span class="capture-ring" aria-hidden="true"></span>
+            <span class="capture-inner" aria-hidden="true"></span>
           </button>
           <button class="control-pill" id="torchBtn" type="button" aria-pressed="false" data-active="false">
-            <span class="pill-icon" aria-hidden="true">⚡</span>
-            <span class="pill-label">Flash</span>
+            <span class="pill-icon" aria-hidden="true">💡</span>
+            <span class="pill-label">Flashlight</span>
           </button>
         </div>
         <div class="controls-row controls-row--preview" data-screen="preview" hidden>
@@ -104,6 +101,9 @@
           </div>
         </div>
       </footer>
+      <p class="control-hint" id="controlHint" role="status" aria-live="polite">
+        Snap a scan, pick a file, or turn on the light.
+      </p>
     </div>
     <input id="galleryInput" type="file" accept="image/*" capture="environment" hidden />
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true"></div>
