@@ -20,6 +20,8 @@ const els = {
   flash: document.getElementById('flash'),
   optEnhance: document.getElementById('optEnhance'),
   optShadow: document.getElementById('optShadow'),
+  optHiRes: document.getElementById('optHiRes'),
+  optSR: document.getElementById('optSR'),
   // Filters
   fOriginal: document.getElementById('fOriginal'),
   fGray: document.getElementById('fGray'),
@@ -189,9 +191,22 @@ function captureWithQuad(quad){
     srcMat.delete(); dstMat.delete(); srcPts.delete(); dstPts.delete(); M.delete();
     croppedCanvas=dstCanvas;
   }
+  // Hi-Res toggle: if OFF, downscale to ~1600 on long edge for speed
+  if (els.optHiRes && !els.optHiRes.checked) {
+    const maxEdge = 1600; const s = Math.min(1, maxEdge / Math.max(croppedCanvas.width, croppedCanvas.height));
+    if (s < 1) {
+      const d = document.createElement('canvas'); d.width = Math.round(croppedCanvas.width*s); d.height = Math.round(croppedCanvas.height*s);
+      const c = d.getContext('2d'); c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.drawImage(croppedCanvas, 0, 0, d.width, d.height); croppedCanvas = d;
+    }
+  }
   // Auto enhance + shadow removal
   if(els.optEnhance && els.optEnhance.checked){ try{ croppedCanvas = enhanceAuto(croppedCanvas);}catch(e){console.warn(e);} }
   if(els.optShadow && els.optShadow.checked){ try{ croppedCanvas = removeShadow(croppedCanvas);}catch(e){console.warn(e);} }
+  // Super-res toggle: upscale 2x after enhancement if ON
+  if (els.optSR && els.optSR.checked) {
+    try { croppedCanvas = await superRes2x(croppedCanvas); } catch(e){ console.warn('superRes2x failed', e); }
+  }
   // Preview
   els.preview.width=croppedCanvas.width; els.preview.height=croppedCanvas.height;
   renderPreview();
@@ -217,6 +232,116 @@ function renderPreview(){
     const rgba=new cv.Mat(); cv.cvtColor(bin,rgba,cv.COLOR_GRAY2RGBA); cv.imshow(els.preview, rgba);
     src.delete(); gray.delete(); bin.delete(); rgba.delete();
   }
+}
+
+
+
+// ===== ESRGAN-Lite (TFJS) Integration =====
+// Provide your hosted TFJS model URL here (ends with model.json)
+const ESRGAN_MODEL_URL = window.ESRGAN_MODEL_URL || ""; // e.g., "https://your.cdn/esrgan2x/model.json"
+let esrganModel = null;
+let esrganScale = 2; // expected upscale factor of the model (2 or 4)
+
+async function loadEsrgan(){
+  if (!ESRGAN_MODEL_URL) return null;
+  if (!window.tf) throw new Error("TFJS not loaded");
+  if (esrganModel) return esrganModel;
+  try{
+    esrganModel = await tf.loadGraphModel(ESRGAN_MODEL_URL);
+    // Try to infer scale by a dummy run shape if model has metadata; otherwise default 2x
+    esrganScale = 2;
+    return esrganModel;
+  }catch(e){
+    console.warn("Failed to load ESRGAN model:", e);
+    esrganModel = null;
+    return null;
+  }
+}
+
+// Tile-based ESRGAN inference to avoid OOM; returns a canvas
+async function esrganUpscaleCanvas(canvas, tile=256, overlap=16){
+  const model = await loadEsrgan();
+  if (!model) throw new Error("ESRGAN model not available");
+
+  await tf.nextFrame();
+  const srcW = canvas.width, srcH = canvas.height;
+  const dstW = srcW * esrganScale, dstH = srcH * esrganScale;
+  const outCanvas = document.createElement('canvas'); outCanvas.width = dstW; outCanvas.height = dstH;
+  const outCtx = outCanvas.getContext('2d');
+  const tfImg = tf.browser.fromPixels(canvas).toFloat().div(255.0);
+
+  const step = tile - overlap*2;
+  for (let y=0; y<srcH; y+=step){
+    for (let x=0; x<srcW; x+=step){
+      const x0 = Math.max(0, x - overlap);
+      const y0 = Math.max(0, y - overlap);
+      const x1 = Math.min(srcW, x + tile - overlap);
+      const y1 = Math.min(srcH, y + tile - overlap);
+      const w = x1 - x0, h = y1 - y0;
+
+      const patch = tfImg.slice([y0, x0, 0], [h, w, 3]).expandDims(0); // NHWC
+      let pred = model.execute ? model.execute(patch) : await model.predict(patch);
+      if (Array.isArray(pred)) pred = pred[0];
+      // Expect output in 0..1, NHWC, size h*scale x w*scale
+      const predSqueezed = pred.squeeze().clipByValue(0,1);
+      const upW = Math.round(w * esrganScale), upH = Math.round(h * esrganScale);
+      const upPixels = await tf.browser.toPixels(predSqueezed);
+      const tmp = document.createElement('canvas'); tmp.width = upW; tmp.height = upH;
+      const ictx = tmp.getContext('2d');
+      const imgData = new ImageData(new Uint8ClampedArray(upPixels), upW, upH);
+      ictx.putImageData(imgData, 0, 0);
+
+      // Destination position (scaled, subtract overlap*scale on inner tiles)
+      const dx = Math.round(x0 * esrganScale);
+      const dy = Math.round(y0 * esrganScale);
+      outCtx.drawImage(tmp, dx, dy);
+
+      patch.dispose(); pred.dispose(); predSqueezed.dispose();
+      await tf.nextFrame();
+    }
+  }
+  tfImg.dispose();
+  return outCanvas;
+}
+
+// ===== Hi-Res & Super-resolution =====
+async function superRes2x(canvas){
+  try{
+    const model = await loadEsrgan();
+    if (model) {
+      const up = await esrganUpscaleCanvas(canvas, 256, 16);
+      return unsharpCanvas(up, 0.8, 0.25);
+    }
+  }catch(e){ console.warn('ESRGAN failed, fallback to TFJS resize/canvas upscale', e); }
+  // TFJS bilinear fallback
+  try {
+    if (window.tf) {
+      const t = tf.browser.fromPixels(canvas);
+      const up = tf.image.resizeBilinear(t, [canvas.height*2, canvas.width*2], true);
+      const out = await tf.browser.toPixels(up);
+      const dst = document.createElement('canvas'); dst.width=canvas.width*2; dst.height=canvas.height*2;
+      const ctx = dst.getContext('2d'); const imgData = new ImageData(new Uint8ClampedArray(out), dst.width, dst.height);
+      ctx.putImageData(imgData, 0, 0);
+      t.dispose(); up.dispose();
+      return unsharpCanvas(dst, 1.0, 0.35);
+    }
+  } catch(e){ console.warn('TFJS fallback failed', e); }
+  // Canvas fallback
+  const dst = document.createElement('canvas'); dst.width=canvas.width*2; dst.height=canvas.height*2;
+  const ctx = dst.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, dst.width, dst.height);
+  return unsharpCanvas(dst, 1.0, 0.35);
+}
+
+function unsharpCanvas(canvas, sigma=1.2, amount=0.4){
+  // OpenCV-based unsharp mask
+  const src = cv.imread(canvas);
+  const blur = new cv.Mat(); cv.GaussianBlur(src, blur, new cv.Size(0,0), sigma);
+  const sharp = new cv.Mat(); cv.addWeighted(src, 1+amount, blur, -amount, 0, sharp);
+  const out = document.createElement('canvas'); out.width = canvas.width; out.height = canvas.height;
+  cv.imshow(out, sharp);
+  src.delete(); blur.delete(); sharp.delete();
+  return out;
 }
 
 // Enhance & shadow removal
