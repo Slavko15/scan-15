@@ -206,14 +206,14 @@ select {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  border: 1.5px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 12px 28px rgba(0, 0, 0, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 28px rgba(0, 0, 0, 0.6);
   transition: border-color 0.35s ease, box-shadow 0.35s ease, opacity 0.35s ease;
 }
 
 .scanner-app[data-status="ready"] .scan-frame__border {
-  border-color: rgba(112, 245, 216, 0.6);
-  box-shadow: 0 0 0 1px rgba(112, 245, 216, 0.12), 0 16px 32px rgba(44, 90, 80, 0.5);
+  border-color: rgba(130, 255, 222, 0.8);
+  box-shadow: 0 0 0 1px rgba(130, 255, 222, 0.18), 0 16px 32px rgba(44, 90, 80, 0.5);
 }
 
 .scanner-app[data-status="calibrating"] .scan-frame__border {
@@ -225,12 +225,16 @@ select {
   width: 100%;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
   animation: scanLine 2.6s ease-in-out infinite;
+  animation-play-state: paused;
+  opacity: 0;
 }
 
 .scanner-app[data-status="ready"] .scan-frame__line {
-  background: linear-gradient(90deg, transparent, rgba(112, 245, 216, 0.8), transparent);
+  background: linear-gradient(90deg, transparent, rgba(130, 255, 222, 0.9), transparent);
+  animation-play-state: running;
+  opacity: 1;
 }
 
 @keyframes scanLine {

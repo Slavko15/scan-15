@@ -1,7 +1,6 @@
 const OPENCV_CDN = "https://docs.opencv.org/4.x/";
 const PROCESS_WIDTH = 640;
 const FRAME_SAMPLE_INTERVAL = 3;
-const MIN_CONFIDENT_FRAMES = 3;
 const LOSS_THRESHOLD = 6;
 const LOW_FPS_THRESHOLD = 18;
 const HAPTIC_LIGHT = 12;
@@ -11,12 +10,27 @@ const QUAD_RESET_MOVEMENT_PX = 120;
 const QUAD_RESET_AREA_RATIO = 0.45;
 const QUAD_STABILITY_WINDOW = 4;
 const QUAD_STABILITY_THRESHOLD = 22;
-const CANNY_LOW_THRESHOLD = 40;
+const CANNY_LOW_THRESHOLD = 38;
 const CANNY_HIGH_THRESHOLD = 110;
-const QUAD_MIN_AREA_RATIO = 0.05;
-const QUAD_MAX_RECT_DEVIATION = 24;
+const QUAD_MIN_AREA_RATIO = 0.12;
+const QUAD_MAX_AREA_RATIO = 0.95;
+const QUAD_MIN_RECTANGULARITY = 0.75;
+const QUAD_ASPECT_MIN = 0.6;
+const QUAD_ASPECT_MAX = 1.8;
+const QUAD_APPROX_EPSILON = 0.02;
+const QUAD_READY_FRAMES = 5;
+const QUAD_READY_IOU = 0.85;
 const AUTO_CAPTURE_HOLD_MS = 650;
 const AUTO_CAPTURE_COOLDOWN_MS = 2500;
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+function ensureOdd(value) {
+  const rounded = Math.max(1, Math.round(value));
+  return rounded % 2 === 0 ? rounded + 1 : rounded;
+}
 
 const FEATURE_FLAGS = {
   enableNextGenDetector: true,
@@ -132,6 +146,8 @@ let toastTimeoutId = null;
 let currentFilterMode = FILTER_MODES.SCAN;
 let quadHistory = [];
 let quadStabilityScore = Infinity;
+let steadyCandidate = null;
+let steadyFrames = 0;
 let detectionWorker = null;
 let detectionFrameRequestId = null;
 let detectionWorkerReady = false;
@@ -411,9 +427,77 @@ function quadAverageDistance(a, b) {
   return total / a.length;
 }
 
+function quadIoU(a, b) {
+  if (!a || !b || a.length !== 4 || b.length !== 4) return 0;
+  if (!videoEl?.videoWidth || !videoEl?.videoHeight) return 0;
+  const width = videoEl.videoWidth;
+  const height = videoEl.videoHeight;
+  const size = 256;
+  const scaleX = size / Math.max(width, 1);
+  const scaleY = size / Math.max(height, 1);
+
+  const buildMask = (quad) => {
+    const mask = cv.Mat.zeros(size, size, cv.CV_8UC1);
+    const pts = new cv.Mat(4, 1, cv.CV_32SC2);
+    for (let i = 0; i < 4; i += 1) {
+      const ptr = pts.intPtr(i, 0);
+      ptr[0] = Math.round(clamp(quad[i].x * scaleX, 0, size - 1));
+      ptr[1] = Math.round(clamp(quad[i].y * scaleY, 0, size - 1));
+    }
+    const vector = new cv.MatVector();
+    vector.push_back(pts);
+    cv.fillPoly(mask, vector, new cv.Scalar(255));
+    vector.delete();
+    pts.delete();
+    return mask;
+  };
+
+  const maskA = buildMask(a);
+  const maskB = buildMask(b);
+  const intersection = new cv.Mat();
+  const unionMat = new cv.Mat();
+  cv.bitwise_and(maskA, maskB, intersection);
+  cv.bitwise_or(maskA, maskB, unionMat);
+  const inter = cv.countNonZero(intersection);
+  const uni = cv.countNonZero(unionMat);
+  maskA.delete();
+  maskB.delete();
+  intersection.delete();
+  unionMat.delete();
+  if (!uni) return 0;
+  return inter / uni;
+}
+
 function resetQuadHistory() {
   quadHistory = [];
   quadStabilityScore = Infinity;
+  steadyCandidate = null;
+  steadyFrames = 0;
+  confidentFrames = 0;
+  lostFrames = 0;
+}
+
+function shouldResetQuadHistory(nextQuad) {
+  if (!nextQuad || nextQuad.length !== 4) return false;
+  if (!videoEl?.videoWidth || !videoEl?.videoHeight) return false;
+  const lastQuad = quadHistory.length ? quadHistory[quadHistory.length - 1] : null;
+  const referenceQuad = smoothedQuad || lastQuad;
+  if (!referenceQuad) return false;
+
+  const movement = quadAverageDistance(referenceQuad, nextQuad);
+  if (Number.isFinite(movement) && movement >= QUAD_RESET_MOVEMENT_PX) {
+    return true;
+  }
+
+  const frameArea = Math.max(videoEl.videoWidth * videoEl.videoHeight, 1);
+  const previousRatio = quadArea(referenceQuad) / frameArea;
+  const nextRatio = quadArea(nextQuad) / frameArea;
+  if (!Number.isFinite(previousRatio) || !Number.isFinite(nextRatio)) {
+    return false;
+  }
+  const ratioDelta = Math.abs(nextRatio - previousRatio);
+  const ratioBase = Math.max(previousRatio, nextRatio, 1e-3);
+  return ratioDelta / ratioBase >= QUAD_RESET_AREA_RATIO;
 }
 
 function updateQuadHistory(newQuad) {
@@ -526,24 +610,23 @@ function drawGuide(quad, confident, displayRect) {
   const offsetY = (displayRect.height - videoHeight * scale) / 2;
 
   const now = performance.now();
-  const pulse = (Math.sin(now / (confident ? 720 : 480)) + 1) / 2;
+  const pulse = confident ? (Math.sin(now / 640) + 1) / 2 : 0;
   const strokeColor = confident
-    ? `rgba(121, 255, 210, ${0.55 + pulse * 0.3})`
-    : `rgba(94, 169, 255, ${0.45 + pulse * 0.3})`;
+    ? `rgba(130, 255, 222, ${0.75 + pulse * 0.2})`
+    : "rgba(255, 255, 255, 0.7)";
   const cornerColor = confident
-    ? `rgba(121, 255, 210, ${0.6 + pulse * 0.3})`
-    : `rgba(94, 169, 255, ${0.55 + pulse * 0.25})`;
-  const shadowColor = confident ? "rgba(121, 255, 210, 0.45)" : "rgba(94, 169, 255, 0.35)";
+    ? `rgba(130, 255, 222, ${0.78 + pulse * 0.15})`
+    : "rgba(255, 255, 255, 0.75)";
+  const shadowColor = confident ? `rgba(130, 255, 222, ${0.4 + pulse * 0.2})` : "rgba(0, 0, 0, 0.35)";
 
   overlayCtx.save();
   overlayCtx.lineJoin = "round";
   overlayCtx.lineCap = "round";
-  overlayCtx.lineWidth = confident ? 3.4 : 2.8;
+  overlayCtx.lineWidth = confident ? 2 + pulse * 0.6 : 1.6;
   overlayCtx.strokeStyle = strokeColor;
   overlayCtx.shadowColor = shadowColor;
-  overlayCtx.shadowBlur = 22 * (0.55 + pulse * 0.35);
-  overlayCtx.setLineDash([14, 14]);
-  overlayCtx.lineDashOffset = -(now / 20);
+  overlayCtx.shadowBlur = confident ? 16 * (0.5 + pulse * 0.5) : 6;
+  overlayCtx.setLineDash([]);
 
   overlayCtx.beginPath();
   const screenPoints = quad.map((pt) => ({
@@ -774,7 +857,7 @@ function handleDetectionResult(payload) {
   }
   lastConfident = confident;
   lostFrames = lost ?? 0;
-  confidentFrames = confident ? Math.max(confidentFrames + 1, MIN_CONFIDENT_FRAMES) : 0;
+  confidentFrames = confident ? Math.min(confidentFrames + 1, QUAD_READY_FRAMES) : 0;
   if (!confident) {
     clearAutoCaptureTimer();
   }
@@ -896,78 +979,130 @@ function mapDetectionToVideo(quad, scaleX, scaleY) {
 
 function detectDocument(srcMat, width, height) {
   const gray = new cv.Mat();
-  const normalized = new cv.Mat();
+  const enhanced = new cv.Mat();
   const blurred = new cv.Mat();
   const edges = new cv.Mat();
+  const paperMask = new cv.Mat();
+  const finalMask = new cv.Mat();
   const hierarchy = new cv.Mat();
   const contours = new cv.MatVector();
 
-  cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY, 0);
-  cv.equalizeHist(gray, normalized);
-  cv.GaussianBlur(
-    normalized,
-    blurred,
-    new cv.Size(5, 5),
-    1.2,
-    1.2,
-    cv.BORDER_REPLICATE
-  );
-  cv.Canny(blurred, edges, CANNY_LOW_THRESHOLD, CANNY_HIGH_THRESHOLD, 3, false);
-  const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
-  cv.dilate(edges, edges, kernel);
-  cv.erode(edges, edges, kernel);
-  kernel.delete();
-  cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+  try {
+    cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY, 0);
+    let clahe = null;
+    if (typeof cv.createCLAHE === "function") {
+      clahe = cv.createCLAHE(2.0, new cv.Size(8, 8));
+      clahe.apply(gray, enhanced);
+    } else {
+      cv.equalizeHist(gray, enhanced);
+    }
 
-  let bestScore = 0;
-  let bestQuad = null;
+    cv.GaussianBlur(enhanced, blurred, new cv.Size(5, 5), 0, 0, cv.BORDER_REPLICATE);
 
-  for (let i = 0; i < contours.size(); i += 1) {
-    const contour = contours.get(i);
-    const peri = cv.arcLength(contour, true);
-    const approx = new cv.Mat();
-    cv.approxPolyDP(contour, approx, 0.02 * peri, true);
-    if (approx.rows === 4) {
-      const pts = [];
-      for (let j = 0; j < 4; j += 1) {
-        const point = approx.intPtr(j);
-        pts.push({ x: point[0], y: point[1] });
-      }
-      const ordered = orderClockwise(pts);
-      const area = quadArea(ordered);
+    cv.Canny(blurred, edges, CANNY_LOW_THRESHOLD, CANNY_HIGH_THRESHOLD, 3, true);
+    const edgeKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+    cv.dilate(edges, edges, edgeKernel);
+    edgeKernel.delete();
+
+    const block = ensureOdd(clamp(Math.round(Math.min(width, height) / 16), 25, 41));
+    const cValue = 9;
+    cv.adaptiveThreshold(
+      blurred,
+      paperMask,
+      255,
+      cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+      cv.THRESH_BINARY_INV,
+      block,
+      cValue
+    );
+    const openKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+    cv.morphologyEx(paperMask, paperMask, cv.MORPH_OPEN, openKernel);
+    openKernel.delete();
+    const closeKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+    cv.morphologyEx(paperMask, paperMask, cv.MORPH_CLOSE, closeKernel);
+    closeKernel.delete();
+
+    cv.bitwise_or(edges, paperMask, finalMask);
+
+    cv.findContours(finalMask, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+
+    let bestScore = 0;
+    let bestQuad = null;
+
+    for (let i = 0; i < contours.size(); i += 1) {
+      const contour = contours.get(i);
+      const area = cv.contourArea(contour);
       const areaRatio = area / (width * height);
-      if (areaRatio < QUAD_MIN_AREA_RATIO) {
+      if (areaRatio < QUAD_MIN_AREA_RATIO || areaRatio > QUAD_MAX_AREA_RATIO) {
+        contour.delete();
+        continue;
+      }
+
+      const perimeter = cv.arcLength(contour, true);
+      const approx = new cv.Mat();
+      cv.approxPolyDP(contour, approx, perimeter * QUAD_APPROX_EPSILON, true);
+      if (approx.rows !== 4) {
         approx.delete();
         contour.delete();
         continue;
       }
-      const deviation = quadRectangularDeviation(ordered);
-      if (deviation > QUAD_MAX_RECT_DEVIATION) {
+
+      const hull = new cv.Mat();
+      cv.convexHull(approx, hull, true, true);
+      const isConvex = hull.rows === approx.rows;
+      hull.delete();
+      if (!isConvex) {
         approx.delete();
         contour.delete();
         continue;
       }
-      const shapeScore = 1 - deviation / QUAD_MAX_RECT_DEVIATION;
-      const score = area * shapeScore;
+
+      const points = [];
+      for (let j = 0; j < 4; j += 1) {
+        const ptr = approx.intPtr(j, 0);
+        points.push({ x: ptr[0], y: ptr[1] });
+      }
+      const ordered = orderClockwise(points);
+
+      const rect = cv.boundingRect(approx);
+      const rectArea = rect.width * rect.height;
+      const rectangularity = rectArea > 0 ? area / rectArea : 0;
+      if (rectangularity < QUAD_MIN_RECTANGULARITY) {
+        approx.delete();
+        contour.delete();
+        continue;
+      }
+
+      const aspect = rect.height && rect.width ? rect.width / rect.height : 1;
+      if (aspect < QUAD_ASPECT_MIN || aspect > QUAD_ASPECT_MAX) {
+        approx.delete();
+        contour.delete();
+        continue;
+      }
+
+      const score = area * rectangularity;
       if (score > bestScore) {
         bestScore = score;
         bestQuad = ordered;
       }
+
+      approx.delete();
+      contour.delete();
     }
-    approx.delete();
-    contour.delete();
+
+    if (clahe) clahe.delete();
+
+    return bestQuad;
+  } finally {
+    gray.delete();
+    enhanced.delete();
+    blurred.delete();
+    edges.delete();
+    paperMask.delete();
+    finalMask.delete();
+    hierarchy.delete();
+    contours.delete();
   }
-
-  gray.delete();
-  normalized.delete();
-  blurred.delete();
-  edges.delete();
-  hierarchy.delete();
-  contours.delete();
-
-  if (!bestQuad) return null;
-
-  return bestQuad;
 }
 
 function updateFPS(now) {
@@ -1027,12 +1162,29 @@ function processFrame() {
       const scaleX = videoEl.videoWidth / targetWidth;
       const scaleY = videoEl.videoHeight / targetHeight;
       quad = mapDetectionToVideo(quad, scaleX, scaleY);
+      if (shouldResetQuadHistory(quad)) {
+        resetQuadHistory();
+      }
       const stabilized = updateQuadHistory(quad);
       smoothedQuad = stabilized ?? cloneQuad(quad);
-      confidentFrames += 1;
+      if (!steadyCandidate) {
+        steadyCandidate = cloneQuad(smoothedQuad);
+        steadyFrames = 1;
+      } else {
+        const iou = quadIoU(steadyCandidate, smoothedQuad);
+        if (Number.isFinite(iou) && iou >= QUAD_READY_IOU) {
+          steadyFrames = Math.min(steadyFrames + 1, QUAD_READY_FRAMES + 2);
+        } else {
+          steadyFrames = 1;
+        }
+        steadyCandidate = cloneQuad(smoothedQuad);
+      }
+      confidentFrames = steadyFrames;
       lostFrames = 0;
     } else {
       lostFrames += 1;
+      steadyCandidate = null;
+      steadyFrames = 0;
       confidentFrames = 0;
       if (lostFrames >= LOSS_THRESHOLD) {
         smoothedQuad = null;
@@ -1041,15 +1193,15 @@ function processFrame() {
     }
   }
 
-  const stable =
-    Number.isFinite(quadStabilityScore) &&
-    quadStabilityScore <= QUAD_STABILITY_THRESHOLD;
-  const confident =
-    Boolean(smoothedQuad && confidentFrames >= MIN_CONFIDENT_FRAMES && stable);
+  const stable = Number.isFinite(quadStabilityScore)
+    ? quadStabilityScore <= QUAD_STABILITY_THRESHOLD
+    : true;
+  const ready = Boolean(smoothedQuad && steadyFrames >= QUAD_READY_FRAMES);
+  const confident = Boolean(smoothedQuad && ready && stable);
   const calibrating = Boolean(
     smoothedQuad &&
       !confident &&
-      (confidentFrames > 0 || Number.isFinite(quadStabilityScore))
+      (steadyFrames > 0 || Number.isFinite(quadStabilityScore))
   );
   if (confident && !lastConfident) {
     vibrate(HAPTIC_LIGHT);
@@ -1069,14 +1221,22 @@ function processFrame() {
 
 async function startCamera() {
   try {
+    const advancedControls = [
+      { focusMode: "continuous" },
+      { exposureMode: "continuous" },
+      { whiteBalanceMode: "continuous" }
+    ];
+    const videoConstraints = {
+      facingMode: { ideal: "environment" },
+      width: { ideal: 1920, max: 2560 },
+      height: { ideal: 1080, max: 1440 },
+      frameRate: { ideal: 30, min: 24 },
+      aspectRatio: { ideal: 3 / 4 },
+      advanced: advancedControls
+    };
     cameraStream = await navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: {
-        facingMode: { ideal: "environment" },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 30, min: 24 }
-      }
+      video: videoConstraints
     });
     videoEl.srcObject = cameraStream;
     videoTrack = cameraStream.getVideoTracks()[0];
@@ -1243,18 +1403,20 @@ function applyBlackWhiteFilter(src) {
   const gray = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
 
-  const normalized = new cv.Mat();
+  const enhanced = new cv.Mat();
   if (typeof cv.createCLAHE === "function") {
     const clahe = cv.createCLAHE(2.0, new cv.Size(8, 8));
-    clahe.apply(gray, normalized);
+    clahe.apply(gray, enhanced);
     clahe.delete();
   } else {
-    cv.equalizeHist(gray, normalized);
+    cv.equalizeHist(gray, enhanced);
   }
 
   const blurred = new cv.Mat();
-  cv.GaussianBlur(normalized, blurred, new cv.Size(3, 3), 0, 0, cv.BORDER_REPLICATE);
+  cv.medianBlur(enhanced, blurred, 3);
 
+  const block = ensureOdd(clamp(Math.round(Math.min(src.cols, src.rows) / 16), 25, 41));
+  const cValue = clamp(9, 5, 12);
   const binary = new cv.Mat();
   cv.adaptiveThreshold(
     blurred,
@@ -1262,18 +1424,20 @@ function applyBlackWhiteFilter(src) {
     255,
     cv.ADAPTIVE_THRESH_GAUSSIAN_C,
     cv.THRESH_BINARY,
-    15,
-    4
+    block,
+    cValue
   );
 
   const cleaned = new cv.Mat();
-  cv.medianBlur(binary, cleaned, 3);
+  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+  cv.morphologyEx(binary, cleaned, cv.MORPH_OPEN, kernel);
+  kernel.delete();
 
   const result = new cv.Mat();
   cv.cvtColor(cleaned, result, cv.COLOR_GRAY2RGBA, 0);
 
   gray.delete();
-  normalized.delete();
+  enhanced.delete();
   blurred.delete();
   binary.delete();
   cleaned.delete();
@@ -1295,7 +1459,7 @@ function applyGrayscaleFilter(src) {
   }
 
   const smoothed = new cv.Mat();
-  cv.bilateralFilter(enhanced, smoothed, 7, 50, 50, cv.BORDER_DEFAULT);
+  cv.bilateralFilter(enhanced, smoothed, 5, 40, 30, cv.BORDER_DEFAULT);
 
   const result = new cv.Mat();
   cv.cvtColor(smoothed, result, cv.COLOR_GRAY2RGBA, 0);
@@ -1307,41 +1471,66 @@ function applyGrayscaleFilter(src) {
   return result;
 }
 
-function applyPhotoFilter(src) {
-  const result = src.clone();
+function applyColorFilter(src) {
+  const floatMat = new cv.Mat();
+  src.convertTo(floatMat, cv.CV_32FC4);
 
-  const smooth = new cv.Mat();
-  cv.bilateralFilter(result, smooth, 9, 75, 75, cv.BORDER_DEFAULT);
-  cv.addWeighted(result, 1.1, smooth, -0.1, 0, result);
-  smooth.delete();
-
-  const ycrcb = new cv.Mat();
-  cv.cvtColor(result, ycrcb, cv.COLOR_RGBA2YCrCb, 0);
   const channels = new cv.MatVector();
-  cv.split(ycrcb, channels);
-  const y = channels.get(0);
-  if (typeof cv.createCLAHE === "function") {
-    const clahe = cv.createCLAHE(2.0, new cv.Size(8, 8));
-    clahe.apply(y, y);
-    clahe.delete();
-  } else {
-    cv.equalizeHist(y, y);
+  cv.split(floatMat, channels);
+  const means = [];
+  for (let i = 0; i < 3; i += 1) {
+    const channel = channels.get(i);
+    const mean = cv.mean(channel)[0];
+    means.push(mean);
   }
-  channels.set(0, y);
-  cv.merge(channels, ycrcb);
-  cv.cvtColor(ycrcb, result, cv.COLOR_YCrCb2RGBA, 0);
-
-  y.delete();
+  const meanGray = (means[0] + means[1] + means[2]) / Math.max(means.length, 1);
+  for (let i = 0; i < 3; i += 1) {
+    const channel = channels.get(i);
+    const scale = meanGray / Math.max(means[i], 1);
+    channel.convertTo(channel, -1, scale, 0);
+    channels.set(i, channel);
+  }
+  cv.merge(channels, floatMat);
   channels.delete();
-  ycrcb.delete();
 
-  return result;
+  const balanced = new cv.Mat();
+  floatMat.convertTo(balanced, cv.CV_8UC4);
+  floatMat.delete();
+
+  const denoised = new cv.Mat();
+  cv.bilateralFilter(balanced, denoised, 5, 40, 30, cv.BORDER_DEFAULT);
+
+  const stretched = new cv.Mat();
+  const stretchChannels = new cv.MatVector();
+  cv.split(denoised, stretchChannels);
+  for (let i = 0; i < stretchChannels.size(); i += 1) {
+    const channel = stretchChannels.get(i);
+    const minMax = cv.minMaxLoc(channel);
+    const alpha = minMax.maxVal > minMax.minVal ? 255 / (minMax.maxVal - minMax.minVal) : 1;
+    const beta = -minMax.minVal * alpha;
+    channel.convertTo(channel, -1, alpha, beta);
+    stretchChannels.set(i, channel);
+  }
+  cv.merge(stretchChannels, stretched);
+  stretchChannels.delete();
+
+  const sharpened = new cv.Mat();
+  const blur = new cv.Mat();
+  cv.GaussianBlur(stretched, blur, new cv.Size(0, 0), 1.1);
+  cv.addWeighted(stretched, 1.08, blur, -0.08, 0, sharpened);
+
+  balanced.delete();
+  denoised.delete();
+  stretched.delete();
+  blur.delete();
+
+  return sharpened;
 }
 
 function applyFilterForMode(src, mode) {
   switch (mode) {
     case FILTER_MODES.COLOR:
-      return src.clone();
+      return applyColorFilter(src);
     case FILTER_MODES.GRAYSCALE:
       return applyGrayscaleFilter(src);
     case FILTER_MODES.SCAN:

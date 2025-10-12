@@ -31,12 +31,13 @@ const DEFAULT_STATE = {
   },
   contours: {
     retrieval: "list",
-    epsilon: 3,
-    minArea: 0.008,
+    epsilon: 2,
+    minArea: 0.12,
+    maxArea: 0.95,
     requireConvex: true,
     onlyQuads: true,
     aspectTolerance: 0.35,
-    rectangularity: 0.72,
+    rectangularity: 0.75,
     perspectiveWeight: 0.45,
     choose: "score"
   },
@@ -61,11 +62,12 @@ const DEFAULT_STATE = {
     }
   },
   overlays: {
+    debug: false,
     showEdges: false,
     showContours: false,
-    showCandidates: true,
-    showBestQuad: true,
-    showDiagnostics: true
+    showCandidates: false,
+    showBestQuad: false,
+    showDiagnostics: false
   }
 };
 
@@ -453,6 +455,11 @@ const CONTROL_DEFS = [
     title: "Overlays & Debug",
     items: [
       {
+        id: "debug",
+        label: "Debug overlays",
+        type: "toggle"
+      },
+      {
         id: "showEdges",
         label: "Show edges overlay",
         type: "toggle"
@@ -721,6 +728,24 @@ export function initControls({
       const value = parseValue(def, event.target);
       applyValueDisplay(def, valueSpan, value);
       applyToState(uiState, key, value);
+      if (key === "overlays.debug") {
+        const toggles = ["showEdges", "showContours", "showCandidates", "showBestQuad", "showDiagnostics"];
+        toggles.forEach((prop) => {
+          applyToState(uiState, `overlays.${prop}`, value);
+          const ref = controlRefs.get(`overlays.${prop}`);
+          if (ref) {
+            ref.input.checked = Boolean(value);
+          }
+        });
+      } else if (key.startsWith("overlays.") && key !== "overlays.debug") {
+        const toggles = ["showEdges", "showContours", "showCandidates", "showBestQuad", "showDiagnostics"];
+        const allEnabled = toggles.every((prop) => uiState.overlays[prop]);
+        uiState.overlays.debug = allEnabled;
+        const debugRef = controlRefs.get("overlays.debug");
+        if (debugRef) {
+          debugRef.input.checked = allEnabled;
+        }
+      }
       emit();
     });
     if (def.type !== "range") {
