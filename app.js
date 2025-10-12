@@ -79,9 +79,9 @@ const adjustHandles = document.querySelectorAll("#adjustHandles .handle");
 const filterButtons = document.querySelectorAll("#filterBar [data-filter]");
 const scannerApp = document.querySelector(".scanner-app");
 const appSubtitle = document.getElementById("appSubtitle");
-const flowTipText = document.getElementById("flowTipText");
+const flowGuideStep = document.getElementById("flowGuideStep");
+const flowGuideMessage = document.getElementById("flowGuideMessage");
 const controlHint = document.getElementById("controlHint");
-const stepIndicators = document.querySelectorAll("[data-flow-step]");
 const FILTER_MODES = {
   BLACK_WHITE: "blackWhite",
   GRAYSCALE: "grayscale",
@@ -174,19 +174,6 @@ toastEl?.addEventListener("click", () => {
   }
 });
 
-function updateStepIndicators(screen) {
-  stepIndicators.forEach((step) => {
-    const active = step.dataset.flowStep === screen;
-    if (active) {
-      step.setAttribute("aria-current", "step");
-      step.dataset.active = "true";
-    } else {
-      step.removeAttribute("aria-current");
-      step.dataset.active = "false";
-    }
-  });
-}
-
 function updateFlowUI(screen) {
   if (scannerApp) {
     scannerApp.dataset.screen = screen;
@@ -195,27 +182,29 @@ function updateFlowUI(screen) {
     appSubtitle.textContent =
       screen === "preview"
         ? adjustActive
-          ? "Fine-tune the edges"
-          : "Review enhancements before saving"
-        : "Align your document within the guide";
+          ? "Step 2 of 2 · Adjust"
+          : "Step 2 of 2 · Review"
+        : "Step 1 of 2 · Capture";
   }
-  if (flowTipText) {
-    flowTipText.textContent =
+  if (flowGuideStep) {
+    flowGuideStep.textContent = screen === "preview" ? "Step 2 of 2" : "Step 1 of 2";
+  }
+  if (flowGuideMessage) {
+    flowGuideMessage.textContent =
       screen === "preview"
         ? adjustActive
-          ? "Drag the corner handles to refine the crop."
-          : "Try different filters or adjust the corners if needed."
-        : "Hold steady and keep all four edges inside the highlight.";
+          ? "Drag the corners to refine the crop, then tap Save."
+          : "Review the scan, adjust if needed, and continue to save."
+        : "Align your document inside the guide before capturing.";
   }
   if (controlHint) {
     controlHint.textContent =
       screen === "preview"
         ? adjustActive
           ? "Drag to adjust, then tap Done or Save."
-          : "Retake, adjust, or save your scan below."
-        : "Tap the shutter or import from your gallery.";
+          : "Review the scan, then choose Save or Retake."
+        : "Capture or import to move to the next step.";
   }
-  updateStepIndicators(screen);
 }
 
 function setDropZoneActive(active) {
