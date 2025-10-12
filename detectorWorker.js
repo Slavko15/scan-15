@@ -249,11 +249,32 @@ function detectEdges(srcMat, width, height) {
     cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY, 0);
     cv.equalizeHist(gray, normalized);
     cv.GaussianBlur(normalized, blurred, new cv.Size(5, 5), 1.2, 1.2, cv.BORDER_REPLICATE);
-    cv.Canny(blurred, edges, 40, 110, 3, false);
-    const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
-    cv.dilate(edges, edges, kernel);
-    cv.erode(edges, edges, kernel);
-    kernel.delete();
+    cv.Canny(blurred, edges, 32, 96, 3, false);
+    const edgeKernel = cv.Mat.ones(3, 3, cv.CV_8U);
+    cv.dilate(edges, edges, edgeKernel);
+    cv.erode(edges, edges, edgeKernel);
+    edgeKernel.delete();
+
+    const brightMask = new cv.Mat();
+    const brightClosed = new cv.Mat();
+    const brightEdges = new cv.Mat();
+    const brightKernel = cv.Mat.ones(5, 5, cv.CV_8U);
+    cv.adaptiveThreshold(
+      normalized,
+      brightMask,
+      255,
+      cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+      cv.THRESH_BINARY,
+      21,
+      -6
+    );
+    cv.morphologyEx(brightMask, brightClosed, cv.MORPH_CLOSE, brightKernel);
+    cv.Canny(brightClosed, brightEdges, 24, 72, 3, false);
+    cv.bitwise_or(edges, brightEdges, edges);
+    brightMask.delete();
+    brightClosed.delete();
+    brightEdges.delete();
+    brightKernel.delete();
 
     cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
