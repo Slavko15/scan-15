@@ -14,6 +14,9 @@ const els = {
   ocrText: document.getElementById('ocrText'),
   btnAdjust: document.getElementById('btnAdjust'),
   btnApply: document.getElementById('btnApply'),
+  callout: document.getElementById('callout'),
+  calloutText: document.getElementById('calloutText'),
+  backdrop: document.getElementById('backdrop'),
   flash: document.getElementById('flash'),
   optEnhance: document.getElementById('optEnhance'),
   optShadow: document.getElementById('optShadow'),
@@ -73,6 +76,37 @@ function videoToOverlayPoints(points){
   return points.map(p=>({x:p.x*sx+dx, y:p.y*sy+dy}));
 }
 
+
+// ===== Detection Heuristics (Google/Dropbox-like) =====
+function polyArea(pts){
+  // Shoelace formula (expects ordered quad)
+  let a=0;
+  for(let i=0;i<pts.length;i++){
+    const j=(i+1)%pts.length;
+    a += pts[i].x*pts[j].y - pts[j].x*pts[i].y;
+  }
+  return Math.abs(a/2);
+}
+function isDocCandidate(quad, imgW, imgH){
+  // Require: large area, centered, plausible aspect ratio
+  const area = polyArea(quad);
+  const areaRatio = area / (imgW*imgH); // 0..1
+  if (areaRatio < 0.20) return {ok:false, reason:'Move closer'}; // too small
+  // Aspect ratio 0.5..2.0
+  const wTop = Math.hypot(quad[1].x-quad[0].x, quad[1].y-quad[0].y);
+  const wBot = Math.hypot(quad[2].x-quad[3].x, quad[2].y-quad[3].y);
+  const hLeft = Math.hypot(quad[3].x-quad[0].x, quad[3].y-quad[0].y);
+  const hRight = Math.hypot(quad[2].x-quad[1].x, quad[2].y-quad[1].y);
+  const w = Math.max(wTop, wBot), h = Math.max(hLeft, hRight);
+  const ar = w / Math.max(1,h);
+  if (ar < 0.5 || ar > 2.0) return {ok:false, reason:'Adjust angle'};
+  // Center coverage: at least one corner inside inner box (or centroid near center)
+  const inner = { x0: imgW*0.15, y0: imgH*0.15, x1: imgW*0.85, y1: imgH*0.85 };
+  const inInner = quad.some(p => p.x>=inner.x0 && p.x<=inner.x1 && p.y>=inner.y0 && p.y<=inner.y1);
+  if (!inInner) return {ok:false, reason:'Center document'};
+  return {ok:true, reason:'Hold steady'};
+}
+
 function findDocumentQuad(src){
   const gray=new cv.Mat(); cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
   cv.GaussianBlur(gray,gray,new cv.Size(5,5),0);
@@ -110,14 +144,18 @@ function loop(){
   const temp=document.createElement('canvas'); temp.width=dw; temp.height=dh;
   const tctx=temp.getContext('2d',{willReadFrequently:true}); tctx.drawImage(els.cam,0,0,dw,dh);
   let src=cv.imread(temp);
-  const quad=findDocumentQuad(src); src.delete();
+  const quad=findDocumentQuad(src);
+  const imgW = temp.width, imgH = temp.height;
+  src.delete();
   if(quad){
+    const cand = isDocCandidate(quad, imgW, imgH);
     drawOverlay(videoToOverlayPoints(quad));
     const same= lastQuad && quad.every((p,i)=>Math.hypot(p.x-lastQuad[i].x,p.y-lastQuad[i].y)<8);
-    stableCount = same ? Math.min(stableCount+1,60) : 0; lastQuad=quad;
-    if(autoMode && stableCount>15){ captureWithQuad(quad); stableCount=0; }
+    stableCount = same && cand.ok ? Math.min(stableCount+1,60) : 0; lastQuad=quad;
+    if (els.callout && els.calloutText){ els.callout.hidden=false; els.calloutText.textContent = cand.ok ? 'Hold steady…' : cand.reason; }
+    if(autoMode && cand.ok && stableCount>15){ captureWithQuad(quad); stableCount=0; }
   } else {
-    drawOverlay(null); stableCount=0; lastQuad=null;
+    drawOverlay(null); stableCount=0; lastQuad=null; if(els.callout) els.callout.hidden=true;
   }
   requestAnimationFrame(loop);
 }
@@ -153,7 +191,7 @@ function captureWithQuad(quad){
   // Preview
   els.preview.width=croppedCanvas.width; els.preview.height=croppedCanvas.height;
   renderPreview();
-  els.sheet.hidden=false;
+  els.sheet.hidden=false; if(els.backdrop) els.backdrop.hidden=false;
 }
 
 // Filters rendering
@@ -262,12 +300,11 @@ async function toggleTorch(){
 
 function saveJpg(){
   if(!croppedCanvas) return;
-  const a=document.createElement('a'); a.download='scan.jpg'; a.href=croppedCanvas.toDataURL('image/jpeg',0.9); a.click();
-}
+  const a=document.createElement('a'); a.download='scan.jpg'; a.href=croppedCanvas.toDataURL('image/jpeg',0.9); a.click(); if(els.backdrop) els.backdrop.hidden=true; }
 
 function wire(){
   els.btnCapture.addEventListener('click',()=>captureWithQuad(lastQuad));
-  els.btnRetake.addEventListener('click',()=>{ els.sheet.hidden=true; });
+  els.btnRetake.addEventListener('click',()=>{ els.sheet.hidden=true; if(els.backdrop) els.backdrop.hidden=true; });
   els.btnSave.addEventListener('click',saveJpg);
   els.btnTorch.addEventListener('click',toggleTorch);
   els.btnAuto.addEventListener('click',()=>{ autoMode=!autoMode; els.btnAuto.classList.toggle('primary',autoMode); els.status.textContent=autoMode?'Auto-capture: On':'Auto-capture: Off'; });
