@@ -63,10 +63,11 @@ const toastEl = document.getElementById("toast");
 const stageEl = document.querySelector(".stage");
 const dropZone = document.getElementById("uploadDropZone");
 const autoCaptureBtn = document.getElementById("autoCaptureBtn");
-const arrangeBtn = document.getElementById("arrangeBtn");
 if (torchBtn) {
-  torchBtn.hidden = true;
   torchBtn.dataset.active = "false";
+  torchBtn.setAttribute("aria-pressed", "false");
+  torchBtn.setAttribute("aria-disabled", "true");
+  torchBtn.disabled = true;
 }
 
 const previewScreen = document.getElementById("previewScreen");
@@ -77,17 +78,24 @@ const adjustCanvas = document.getElementById("adjustCanvas");
 const adjustCtx = adjustCanvas.getContext("2d");
 const adjustHandleContainer = document.getElementById("adjustHandles");
 const adjustHandles = document.querySelectorAll("#adjustHandles .handle");
+const filterBar = document.getElementById("filterBar");
 const filterButtons = document.querySelectorAll("#filterBar [data-filter]");
+const filterToggleBtn = document.getElementById("filterToggleBtn");
+const filterSummaryEl = filterToggleBtn?.querySelector("[data-filter-summary]");
 const scannerApp = document.querySelector(".scanner-app");
 if (scannerApp) {
   scannerApp.dataset.status = "search";
 }
 const controlHint = document.getElementById("controlHint");
 const FILTER_MODES = {
-  BLACK_WHITE: "blackWhite",
+  SCAN: "blackWhite",
   GRAYSCALE: "grayscale",
-  COLOR: "color",
-  PHOTO: "photo"
+  COLOR: "color"
+};
+const FILTER_LABELS = {
+  [FILTER_MODES.SCAN]: "Scan",
+  [FILTER_MODES.GRAYSCALE]: "Grayscale",
+  [FILTER_MODES.COLOR]: "Color"
 };
 if (adjustHandleContainer) {
   adjustHandleContainer.setAttribute("aria-hidden", "true");
@@ -97,9 +105,12 @@ adjustCanvas.dataset.active = "false";
 
 const retakeBtn = document.getElementById("retakeBtn");
 const adjustBtn = document.getElementById("adjustBtn");
+const adjustLabelEl = adjustBtn?.querySelector(".action-label");
 const saveBtn = document.getElementById("saveBtn");
+const saveSubtitleEl = saveBtn?.querySelector(".action-subtitle");
 const liveControls = document.querySelector('.controls-row[data-screen="live"]');
 const previewControls = document.querySelector('.controls-row[data-screen="preview"]');
+let filterPanelOpen = false;
 
 let cvReady = false;
 let animationHandle = null;
@@ -125,7 +136,7 @@ let liveMode = true;
 let dropDepth = 0;
 let cvLoadPromise = null;
 let toastTimeoutId = null;
-let currentFilterMode = FILTER_MODES.BLACK_WHITE;
+let currentFilterMode = FILTER_MODES.SCAN;
 let quadHistory = [];
 let quadStabilityScore = Infinity;
 let detectionWorker = null;
@@ -185,6 +196,37 @@ function updateAutoCaptureUI() {
 
 updateAutoCaptureUI();
 
+function getFilterLabel(mode) {
+  return FILTER_LABELS[mode] ?? FILTER_LABELS[FILTER_MODES.SCAN];
+}
+
+function updateFilterSummary() {
+  const label = getFilterLabel(currentFilterMode);
+  if (filterSummaryEl) {
+    filterSummaryEl.textContent = label;
+  }
+  if (filterToggleBtn) {
+    filterToggleBtn.setAttribute("aria-label", `Filter: ${label}`);
+  }
+}
+
+function setFilterPanelVisible(visible) {
+  filterPanelOpen = visible;
+  if (!filterBar || !filterToggleBtn) return;
+  filterBar.dataset.open = visible ? "true" : "false";
+  filterBar.setAttribute("aria-hidden", visible ? "false" : "true");
+  filterToggleBtn.dataset.active = visible ? "true" : "false";
+  filterToggleBtn.setAttribute("aria-expanded", visible ? "true" : "false");
+  if (!visible) {
+    filterToggleBtn.blur?.();
+  }
+}
+
+function toggleFilterPanel() {
+  if (adjustActive) return;
+  setFilterPanelVisible(!filterPanelOpen);
+}
+
 function updateFlowUI(screen) {
   if (scannerApp) {
     scannerApp.dataset.screen = screen;
@@ -193,9 +235,11 @@ function updateFlowUI(screen) {
     if (screen === "preview") {
       saveBtn.hidden = false;
       saveBtn.disabled = adjustActive;
+      saveBtn.setAttribute("aria-disabled", adjustActive ? "true" : "false");
     } else {
       saveBtn.hidden = true;
       saveBtn.disabled = true;
+      saveBtn.setAttribute("aria-disabled", "true");
     }
   }
   if (captureBtn) {
@@ -207,16 +251,27 @@ function updateFlowUI(screen) {
   if (adjustBtn) {
     adjustBtn.hidden = screen !== "preview";
   }
-  if (arrangeBtn) {
-    arrangeBtn.hidden = screen !== "preview";
+  if (filterToggleBtn) {
+    if (screen !== "preview") {
+      filterToggleBtn.disabled = true;
+      filterToggleBtn.setAttribute("aria-disabled", "true");
+      setFilterPanelVisible(false);
+    } else {
+      const disabled = adjustActive;
+      filterToggleBtn.disabled = disabled;
+      filterToggleBtn.setAttribute("aria-disabled", disabled ? "true" : "false");
+      if (disabled) {
+        setFilterPanelVisible(false);
+      }
+    }
   }
   if (controlHint) {
     controlHint.textContent =
       screen === "preview"
         ? adjustActive
-          ? "Drag to adjust, then tap Done."
-          : "Review your scan or retake."
-        : "Capture or import a document to continue.";
+          ? "Drag the corners, then tap Done to continue."
+          : "Upload your scan, edit the area, adjust filters, or retrace."
+        : "Capture a document, import a file, or enable the flash.";
   }
 }
 
@@ -1037,15 +1092,14 @@ async function startCamera() {
 function checkTorchSupport() {
   if (!torchBtn) return;
   if (!videoTrack) return;
-  if (isIOS()) {
-    torchBtn.hidden = true;
-    return;
-  }
   const capabilities = videoTrack.getCapabilities?.();
-  if (capabilities?.torch) {
-    torchBtn.hidden = false;
-  } else {
-    torchBtn.hidden = true;
+  const supported = !isIOS() && Boolean(capabilities?.torch);
+  torchBtn.disabled = !supported;
+  torchBtn.setAttribute("aria-disabled", supported ? "false" : "true");
+  if (!supported) {
+    torchEnabled = false;
+    torchBtn.dataset.active = "false";
+    torchBtn.setAttribute("aria-pressed", "false");
   }
 }
 
@@ -1054,14 +1108,20 @@ async function toggleTorch() {
     showToast("Torch not available");
     return;
   }
+  if (torchBtn?.disabled) {
+    showToast("Torch not available");
+    return;
+  }
   torchEnabled = !torchEnabled;
   try {
     await videoTrack.applyConstraints({ advanced: [{ torch: torchEnabled }] });
     torchBtn.dataset.active = String(torchEnabled);
+    torchBtn.setAttribute("aria-pressed", torchEnabled ? "true" : "false");
     showToast(torchEnabled ? "Torch enabled" : "Torch disabled");
   } catch (err) {
     torchEnabled = false;
     torchBtn.dataset.active = "false";
+    torchBtn.setAttribute("aria-pressed", "false");
     showToast("Unable to toggle torch");
   }
 }
@@ -1072,6 +1132,13 @@ function stopCamera() {
   cameraStream = null;
   videoTrack = null;
   imageCapture = null;
+  if (torchBtn) {
+    torchEnabled = false;
+    torchBtn.dataset.active = "false";
+    torchBtn.setAttribute("aria-pressed", "false");
+    torchBtn.disabled = true;
+    torchBtn.setAttribute("aria-disabled", "true");
+  }
   stopDetectionWorker();
   stopClassicDetection();
   if (videoResizeObserver) {
@@ -1081,6 +1148,7 @@ function stopCamera() {
 }
 
 function switchScreen(screen) {
+  setFilterPanelVisible(false);
   if (screen === "preview") {
     liveMode = false;
     detectionWorker?.postMessage({ type: "toggle-processing", enabled: false });
@@ -1106,7 +1174,16 @@ function switchScreen(screen) {
     liveScreen.hidden = false;
     if (previewControls) previewControls.hidden = true;
     if (liveControls) liveControls.hidden = false;
-    adjustBtn.textContent = "Select filter";
+    if (adjustBtn) {
+      adjustBtn.dataset.active = "false";
+      adjustBtn.setAttribute("aria-pressed", "false");
+    }
+    if (adjustLabelEl) {
+      adjustLabelEl.textContent = "Edit area";
+    }
+    if (saveSubtitleEl) {
+      saveSubtitleEl.textContent = "Save the enhanced image";
+    }
     adjustCanvas.dataset.active = "false";
     adjustCanvas.setAttribute("aria-hidden", "true");
     adjustHandleContainer.setAttribute("aria-hidden", "true");
@@ -1131,6 +1208,7 @@ function updateFilterButtons() {
     btn.dataset.active = active ? "true" : "false";
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
+  updateFilterSummary();
 }
 
 function setFilterMode(mode) {
@@ -1252,9 +1330,7 @@ function applyFilterForMode(src, mode) {
       return src.clone();
     case FILTER_MODES.GRAYSCALE:
       return applyGrayscaleFilter(src);
-    case FILTER_MODES.PHOTO:
-      return applyPhotoFilter(src);
-    case FILTER_MODES.BLACK_WHITE:
+    case FILTER_MODES.SCAN:
     default:
       return applyBlackWhiteFilter(src);
   }
@@ -1395,7 +1471,17 @@ function startAdjustMode() {
   adjustCanvas.setAttribute("aria-hidden", "false");
   adjustHandleContainer.setAttribute("aria-hidden", "false");
   adjustHandleContainer.dataset.interactive = "true";
-  adjustBtn.textContent = "Done";
+  setFilterPanelVisible(false);
+  if (adjustBtn) {
+    adjustBtn.dataset.active = "true";
+    adjustBtn.setAttribute("aria-pressed", "true");
+  }
+  if (adjustLabelEl) {
+    adjustLabelEl.textContent = "Done editing";
+  }
+  if (saveSubtitleEl) {
+    saveSubtitleEl.textContent = "Finish editing to upload";
+  }
   drawAdjustView();
   showToast("Adjust corners enabled");
   updateFlowUI("preview");
@@ -1407,7 +1493,16 @@ function stopAdjustMode() {
   adjustCanvas.setAttribute("aria-hidden", "true");
   adjustHandleContainer.setAttribute("aria-hidden", "true");
   adjustHandleContainer.dataset.interactive = "false";
-  adjustBtn.textContent = "Select filter";
+  if (adjustBtn) {
+    adjustBtn.dataset.active = "false";
+    adjustBtn.setAttribute("aria-pressed", "false");
+  }
+  if (adjustLabelEl) {
+    adjustLabelEl.textContent = "Edit area";
+  }
+  if (saveSubtitleEl) {
+    saveSubtitleEl.textContent = "Save the enhanced image";
+  }
   pointerState = null;
   showToast("Adjust corners disabled");
   updateFlowUI("preview");
@@ -1501,10 +1596,14 @@ adjustHandles.forEach((handle) => {
 });
 
 function retake(message = "Retake started") {
+  if (adjustActive) {
+    stopAdjustMode();
+  }
   captureData = null;
   defaultQuad = null;
   defaultQuadSize = { width: 0, height: 0 };
   resetLiveDetection();
+  setFilterPanelVisible(false);
   switchScreen("live");
   showToast(message);
 }
@@ -1541,8 +1640,10 @@ async function saveScan() {
     window.dispatchEvent(event);
     showToast("Scan ready");
     saveBtn.disabled = true;
+    saveBtn.setAttribute("aria-disabled", "true");
     window.setTimeout(() => {
       saveBtn.disabled = false;
+      saveBtn.setAttribute("aria-disabled", adjustActive ? "true" : "false");
     }, 1200);
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   } catch (err) {
@@ -1583,14 +1684,12 @@ galleryBtn?.addEventListener("click", () => {
   galleryInput.click();
 });
 retakeBtn?.addEventListener("click", () => retake());
-arrangeBtn?.addEventListener("click", () => {
-  showToast("Arrange pages coming soon");
-});
 autoCaptureBtn?.addEventListener("click", toggleAutoCapture);
 adjustBtn?.addEventListener("click", () => {
   if (!adjustActive) startAdjustMode();
   else stopAdjustMode();
 });
+filterToggleBtn?.addEventListener("click", toggleFilterPanel);
 saveBtn?.addEventListener("click", saveScan);
 
 galleryInput?.addEventListener("change", async (event) => {
