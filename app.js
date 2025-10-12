@@ -284,7 +284,7 @@ function updateFlowUI(screen) {
       screen === "preview"
         ? adjustActive
           ? "Drag each corner to refine the scan, then upload or retrace."
-          : "Upload, tweak the area, try filters, or retrace."
+          : "Upload, edit the scan, try filters, or retrace."
         : "Snap a scan, pick a file, or turn on the light.";
   }
 }
@@ -1215,11 +1215,7 @@ function switchScreen(screen) {
     detectionWorker?.postMessage({ type: "toggle-processing", enabled: false });
     clearAutoCaptureTimer();
     liveScreen.dataset.active = "false";
-    liveScreen.hidden = true;
     previewScreen.dataset.active = "true";
-    previewScreen.hidden = false;
-    if (liveControls) liveControls.hidden = true;
-    if (previewControls) previewControls.hidden = false;
     overlayCtx.setTransform(1, 0, 0, 1, 0, 0);
     overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
     if (guideHandleContainer) {
@@ -1233,17 +1229,13 @@ function switchScreen(screen) {
       scheduleNextVideoFrame();
     }
     previewScreen.dataset.active = "false";
-    previewScreen.hidden = true;
     liveScreen.dataset.active = "true";
-    liveScreen.hidden = false;
-    if (previewControls) previewControls.hidden = true;
-    if (liveControls) liveControls.hidden = false;
     if (adjustBtn) {
       adjustBtn.dataset.active = "false";
       adjustBtn.setAttribute("aria-pressed", "false");
     }
     if (adjustLabelEl) {
-      adjustLabelEl.textContent = "Edit area";
+      adjustLabelEl.textContent = "Edit scan";
     }
     if (saveSubtitleEl) {
       saveSubtitleEl.textContent = "Save the enhanced image";
@@ -1562,7 +1554,7 @@ function stopAdjustMode() {
     adjustBtn.setAttribute("aria-pressed", "false");
   }
   if (adjustLabelEl) {
-    adjustLabelEl.textContent = "Edit area";
+    adjustLabelEl.textContent = "Edit scan";
   }
   if (saveSubtitleEl) {
     saveSubtitleEl.textContent = "Save the enhanced image";
