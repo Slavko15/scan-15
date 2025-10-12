@@ -11,6 +11,7 @@
   --status-search: rgba(255, 214, 76, 0.95);
   --status-ready: rgba(56, 255, 156, 0.95);
   --handle-size: clamp(18px, 4vw, 26px);
+  --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
@@ -21,6 +22,7 @@
 body {
   margin: 0;
   min-height: 100dvh;
+  height: 100dvh;
   background: var(--bg);
   color: var(--text);
   font-size: 16px;
@@ -37,23 +39,30 @@ button {
 }
 
 .scanner-app {
-  min-height: 100dvh;
+  position: relative;
   display: flex;
   flex-direction: column;
+  min-height: 100dvh;
+  height: 100%;
   background: var(--bg);
+  overflow: hidden;
 }
 
 .top-bar {
-  height: 64px;
-  padding: 0 18px;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(18px + var(--safe-top)) 20px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  background: rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0));
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border: none;
+  z-index: 20;
 }
 
 .top-bar__center {
@@ -105,34 +114,58 @@ button {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 0 0 16px;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
 }
 
 .live-screen,
 .preview-screen {
   position: relative;
   display: none;
-  padding: 20px 20px 12px;
   flex: 1;
 }
 
 .live-screen[data-active="true"],
 .preview-screen[data-active="true"] {
-  display: block;
+  display: flex;
 }
 
-.camera-stage,
-.preview-container {
+.live-screen[data-active="true"] {
+  align-items: stretch;
+}
+
+.preview-screen {
+  flex-direction: column;
+  justify-content: center;
+  gap: 20px;
+  padding: calc(96px + var(--safe-top)) 20px calc(220px + var(--safe-bottom)) 20px;
+}
+
+.preview-screen[data-active="true"] {
+  align-items: center;
+}
+
+.camera-stage {
   position: relative;
   width: 100%;
   height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+.preview-container {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   border-radius: 24px;
   overflow: hidden;
   background: #000;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
-}
-
-.preview-container {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -240,14 +273,19 @@ button {
 }
 
 .controls {
-  padding: 12px 20px;
-  padding-bottom: calc(20px + var(--safe-bottom));
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px;
+  padding-bottom: calc(28px + var(--safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 18px;
-  background: rgba(0, 0, 0, 0.7);
-  border-top: 1px solid rgba(255, 255, 255, 0.04);
-  box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.55);
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+  border: none;
+  box-shadow: none;
+  z-index: 20;
 }
 
 .controls-row {
@@ -358,7 +396,7 @@ button {
 
 .upload-dropzone {
   position: absolute;
-  inset: 12px 20px 140px 20px;
+  inset: calc(96px + var(--safe-top)) 20px calc(200px + var(--safe-bottom)) 20px;
   border: 2px dashed rgba(255, 255, 255, 0.2);
   border-radius: 24px;
   background: rgba(10, 12, 14, 0.9);
