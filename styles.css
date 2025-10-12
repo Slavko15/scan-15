@@ -91,31 +91,36 @@ button {
   overflow: hidden;
 }
 
-.live-screen,
-.preview-screen {
-  position: relative;
-  display: none;
-  flex: 1;
-}
-
-.live-screen[data-active="true"],
-.preview-screen[data-active="true"] {
+.stage-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(12px);
+  transition: opacity 0.36s ease, transform 0.36s ease;
 }
 
-.live-screen[data-active="true"] {
+.stage-screen[data-active="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+  z-index: 2;
+}
+
+.live-screen {
   align-items: stretch;
 }
 
 .preview-screen {
-  flex-direction: column;
   justify-content: center;
   gap: 20px;
   padding: calc(72px + var(--safe-top)) 20px calc(208px + var(--safe-bottom)) 20px;
-}
-
-.preview-screen[data-active="true"] {
   align-items: center;
+  overflow-y: auto;
 }
 
 .camera-stage {
@@ -260,6 +265,10 @@ button {
   justify-content: center;
   align-items: center;
   gap: 18px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(18px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
 .controls-row--live {
@@ -277,6 +286,18 @@ button {
   width: 100%;
   max-width: 440px;
   margin: 0 auto;
+}
+
+.scanner-app[data-screen="live"] .controls-row--live {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.scanner-app[data-screen="preview"] .controls-row--preview {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
 }
 
 .control-pill {

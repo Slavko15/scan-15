@@ -13,7 +13,12 @@
         <span id="statusLabel" class="flow-banner__text">Align your document within the frame</span>
       </header>
       <main class="stage" role="main">
-        <section class="live-screen" id="liveScreen" aria-label="Live camera" data-active="true">
+        <section
+          class="live-screen stage-screen"
+          id="liveScreen"
+          aria-label="Live camera"
+          data-active="true"
+        >
           <div class="camera-stage">
             <video id="camera" autoplay playsinline muted aria-label="Camera preview"></video>
             <canvas id="cameraOverlay" class="camera-overlay" aria-hidden="true"></canvas>
@@ -25,7 +30,12 @@
             </div>
           </div>
         </section>
-        <section class="preview-screen" id="previewScreen" aria-label="Scan preview" data-active="false" hidden>
+        <section
+          class="preview-screen stage-screen"
+          id="previewScreen"
+          aria-label="Scan preview"
+          data-active="false"
+        >
           <div class="preview-container">
             <canvas id="previewCanvas" class="preview-canvas" aria-label="Enhanced scan preview"></canvas>
             <canvas id="adjustCanvas" class="adjust-canvas" aria-hidden="true"></canvas>
@@ -66,7 +76,7 @@
         <div class="controls-row controls-row--live" data-screen="live">
           <button class="control-pill" id="galleryBtn" type="button">
             <span class="pill-icon" aria-hidden="true">🗂️</span>
-            <span class="pill-label">Files</span>
+            <span class="pill-label">Select from files</span>
           </button>
           <button class="capture-btn" id="captureBtn" type="button" aria-label="Capture scan">
             <span class="capture-ring" aria-hidden="true"></span>
@@ -77,7 +87,7 @@
             <span class="pill-label">Flashlight</span>
           </button>
         </div>
-        <div class="controls-row controls-row--preview" data-screen="preview" hidden>
+        <div class="controls-row controls-row--preview" data-screen="preview">
           <button class="primary-action-btn" id="saveBtn" type="button" disabled hidden>
             <span class="action-icon" aria-hidden="true">⬆️</span>
             <span class="action-label">
@@ -88,7 +98,7 @@
           <div class="secondary-actions" role="group" aria-label="Scan tools">
             <button class="secondary-action-btn" id="adjustBtn" type="button">
               <span class="action-icon" aria-hidden="true">✏️</span>
-              <span class="action-label">Edit area</span>
+              <span class="action-label">Edit scan</span>
             </button>
             <button class="secondary-action-btn" id="filterToggleBtn" type="button" aria-expanded="false">
               <span class="action-icon" aria-hidden="true">🎚️</span>
