@@ -1706,46 +1706,126 @@ function stopAdjustMode() {
   updateFlowUI("preview");
 }
 
-function drawAdjustView() {
-  if (!adjustActive || !captureData) return;
+function getAdjustGeometry() {
+  if (!adjustCanvas || !captureData) return null;
   const containerRect = adjustCanvas.getBoundingClientRect();
-  if (!containerRect.width || !containerRect.height) return;
+  if (!containerRect.width || !containerRect.height) return null;
   const width = captureData.width;
   const height = captureData.height;
-  ensureCanvasSize(adjustCanvas, containerRect.width * (window.devicePixelRatio || 1), containerRect.height * (window.devicePixelRatio || 1));
-  const dpr = window.devicePixelRatio || 1;
-  adjustCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  adjustCtx.clearRect(0, 0, containerRect.width, containerRect.height);
-
   const scale = Math.min(containerRect.width / width, containerRect.height / height);
   const drawWidth = width * scale;
   const drawHeight = height * scale;
   const offsetX = (containerRect.width - drawWidth) / 2;
   const offsetY = (containerRect.height - drawHeight) / 2;
+  const dpr = window.devicePixelRatio || 1;
+  return {
+    containerRect,
+    width,
+    height,
+    scale,
+    drawWidth,
+    drawHeight,
+    offsetX,
+    offsetY,
+    dpr
+  };
+}
+
+function getAdjustScreenPoints(geometry) {
+  if (!geometry || !currentQuad) return [];
+  return currentQuad.map((pt) => ({
+    x: geometry.offsetX + pt.x * geometry.scale,
+    y: geometry.offsetY + pt.y * geometry.scale
+  }));
+}
+
+function mapClientToImagePoint(clientX, clientY, geometry) {
+  if (!geometry) return null;
+  const localX = clientX - geometry.containerRect.left;
+  const localY = clientY - geometry.containerRect.top;
+  const x = (localX - geometry.offsetX) / geometry.scale;
+  const y = (localY - geometry.offsetY) / geometry.scale;
+  return {
+    x: clamp(x, 0, geometry.width),
+    y: clamp(y, 0, geometry.height)
+  };
+}
+
+function findClosestAdjustHandle(clientX, clientY) {
+  const geometry = getAdjustGeometry();
+  if (!geometry) return null;
+  const screenPoints = getAdjustScreenPoints(geometry);
+  if (!screenPoints.length) return null;
+  const pointerX = clientX - geometry.containerRect.left;
+  const pointerY = clientY - geometry.containerRect.top;
+  let bestIndex = 0;
+  let bestDistance = Infinity;
+  screenPoints.forEach((pt, idx) => {
+    const dx = pt.x - pointerX;
+    const dy = pt.y - pointerY;
+    const distance = Math.hypot(dx, dy);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIndex = idx;
+    }
+  });
+  return { index: bestIndex, geometry };
+}
+
+function drawAdjustView(geometryOverride = null) {
+  if (!adjustActive || !captureData || !currentQuad) return;
+  const geometry = geometryOverride ?? getAdjustGeometry();
+  if (!geometry) return;
+  const { containerRect, width, height, drawWidth, drawHeight, offsetX, offsetY, dpr } = geometry;
+  const pixelWidth = Math.max(Math.round(containerRect.width * dpr), 1);
+  const pixelHeight = Math.max(Math.round(containerRect.height * dpr), 1);
+  ensureCanvasSize(adjustCanvas, pixelWidth, pixelHeight);
+  adjustCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  adjustCtx.clearRect(0, 0, containerRect.width, containerRect.height);
 
   adjustCtx.globalAlpha = 0.85;
-  adjustCtx.drawImage(captureData.canvas, 0, 0, width, height, offsetX, offsetY, drawWidth, drawHeight);
+  adjustCtx.drawImage(
+    captureData.canvas,
+    0,
+    0,
+    width,
+    height,
+    offsetX,
+    offsetY,
+    drawWidth,
+    drawHeight
+  );
   adjustCtx.globalAlpha = 1;
   adjustCtx.strokeStyle = "rgba(255, 255, 255, 0.85)";
   adjustCtx.lineWidth = 2;
   adjustCtx.beginPath();
-  currentQuad.forEach((pt, idx) => {
-    const x = offsetX + pt.x * scale;
-    const y = offsetY + pt.y * scale;
-    if (idx === 0) adjustCtx.moveTo(x, y);
-    else adjustCtx.lineTo(x, y);
+  const screenPoints = getAdjustScreenPoints(geometry);
+  screenPoints.forEach((pt, idx) => {
+    if (idx === 0) adjustCtx.moveTo(pt.x, pt.y);
+    else adjustCtx.lineTo(pt.x, pt.y);
   });
   adjustCtx.closePath();
   adjustCtx.stroke();
 
   adjustHandles.forEach((handle, idx) => {
-    const pt = currentQuad[idx];
-    const x = offsetX + pt.x * scale;
-    const y = offsetY + pt.y * scale;
-    handle.style.left = `${(x / containerRect.width) * 100}%`;
-    handle.style.top = `${(y / containerRect.height) * 100}%`;
+    const pt = screenPoints[idx];
+    if (!pt) return;
+    handle.style.left = `${(pt.x / containerRect.width) * 100}%`;
+    handle.style.top = `${(pt.y / containerRect.height) * 100}%`;
     handle.dataset.state = "ready";
   });
+}
+
+function updateQuadPointFromClient(index, clientX, clientY, geometryOverride = null) {
+  if (!currentQuad || typeof index !== "number") return;
+  if (index < 0 || index >= currentQuad.length) return;
+  const geometry = geometryOverride ?? getAdjustGeometry();
+  if (!geometry) return;
+  const point = mapClientToImagePoint(clientX, clientY, geometry);
+  if (!point) return;
+  currentQuad[index] = point;
+  drawAdjustView(geometry);
+  renderPreview();
 }
 
 function handleAdjustPointerDown(event) {
@@ -1762,27 +1842,37 @@ function handleAdjustPointerDown(event) {
 function handleAdjustPointerMove(event) {
   if (!adjustActive || !pointerState) return;
   if (event.pointerId !== pointerState.pointerId) return;
-  const containerRect = adjustCanvas.getBoundingClientRect();
-  const width = captureData.width;
-  const height = captureData.height;
-  const scale = Math.min(containerRect.width / width, containerRect.height / height);
-  const drawWidth = width * scale;
-  const drawHeight = height * scale;
-  const offsetX = (containerRect.width - drawWidth) / 2;
-  const offsetY = (containerRect.height - drawHeight) / 2;
-  const x = (event.clientX - containerRect.left - offsetX) / scale;
-  const y = (event.clientY - containerRect.top - offsetY) / scale;
-  currentQuad[pointerState.index] = {
-    x: Math.min(Math.max(x, 0), width),
-    y: Math.min(Math.max(y, 0), height)
-  };
-  drawAdjustView();
-  renderPreview();
+  updateQuadPointFromClient(pointerState.index, event.clientX, event.clientY);
 }
 
 function handleAdjustPointerUp(event) {
   if (!pointerState || event.pointerId !== pointerState.pointerId) return;
   event.currentTarget?.releasePointerCapture?.(event.pointerId);
+  pointerState = null;
+}
+
+function handleAdjustCanvasPointerDown(event) {
+  if (!adjustActive || !currentQuad) return;
+  const result = findClosestAdjustHandle(event.clientX, event.clientY);
+  if (!result) return;
+  pointerState = {
+    index: result.index,
+    pointerId: event.pointerId
+  };
+  adjustCanvas.setPointerCapture?.(event.pointerId);
+  updateQuadPointFromClient(pointerState.index, event.clientX, event.clientY, result.geometry);
+  event.preventDefault();
+}
+
+function handleAdjustCanvasPointerMove(event) {
+  if (!adjustActive || !pointerState) return;
+  if (event.pointerId !== pointerState.pointerId) return;
+  updateQuadPointFromClient(pointerState.index, event.clientX, event.clientY);
+}
+
+function handleAdjustCanvasPointerUp(event) {
+  if (!pointerState || event.pointerId !== pointerState.pointerId) return;
+  adjustCanvas.releasePointerCapture?.(event.pointerId);
   pointerState = null;
 }
 
@@ -1792,6 +1882,13 @@ adjustHandles.forEach((handle) => {
   handle.addEventListener("pointerup", handleAdjustPointerUp);
   handle.addEventListener("pointercancel", handleAdjustPointerUp);
 });
+
+if (adjustCanvas) {
+  adjustCanvas.addEventListener("pointerdown", handleAdjustCanvasPointerDown);
+  adjustCanvas.addEventListener("pointermove", handleAdjustCanvasPointerMove);
+  adjustCanvas.addEventListener("pointerup", handleAdjustCanvasPointerUp);
+  adjustCanvas.addEventListener("pointercancel", handleAdjustCanvasPointerUp);
+}
 
 function retake(message = "Retake started") {
   if (adjustActive) {

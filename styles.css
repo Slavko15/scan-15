@@ -281,8 +281,12 @@ select {
   z-index: 3;
 }
 
-#guideHandles {
+#guideHandles { 
   z-index: 4;
+}
+
+#adjustHandles {
+  z-index: 6;
 }
 
 .preview-container {
