@@ -1106,7 +1106,7 @@ function switchScreen(screen) {
     liveScreen.hidden = false;
     if (previewControls) previewControls.hidden = true;
     if (liveControls) liveControls.hidden = false;
-    adjustBtn.textContent = "Edit";
+    adjustBtn.textContent = "Select filter";
     adjustCanvas.dataset.active = "false";
     adjustCanvas.setAttribute("aria-hidden", "true");
     adjustHandleContainer.setAttribute("aria-hidden", "true");
@@ -1407,7 +1407,7 @@ function stopAdjustMode() {
   adjustCanvas.setAttribute("aria-hidden", "true");
   adjustHandleContainer.setAttribute("aria-hidden", "true");
   adjustHandleContainer.dataset.interactive = "false";
-  adjustBtn.textContent = "Edit";
+  adjustBtn.textContent = "Select filter";
   pointerState = null;
   showToast("Adjust corners disabled");
   updateFlowUI("preview");
