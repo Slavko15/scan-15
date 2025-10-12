@@ -9,14 +9,13 @@
   <body>
     <div class="scanner-app" data-screen="live">
       <header class="top-bar" role="presentation">
-        <button class="top-bar__action" id="closeBtn" type="button">Cancel</button>
         <div class="top-bar__center" aria-live="polite" aria-atomic="true">
           <div class="capture-status" id="captureStatus">
             <span class="status-dot" aria-hidden="true"></span>
             <span id="statusLabel">Looking for document…</span>
           </div>
         </div>
-        <button class="top-bar__action top-bar__action--primary" id="saveBtn" type="button" disabled>Next</button>
+        <button class="top-bar__action top-bar__action--primary" id="saveBtn" type="button" disabled hidden>Upload</button>
       </header>
       <main class="stage" role="main">
         <section class="live-screen" id="liveScreen" aria-label="Live camera" data-active="true">
@@ -66,10 +65,8 @@
           <div class="preview-actions" role="group" aria-label="Scan actions">
             <button class="mini-action-btn" id="retakeBtn" type="button">Retake</button>
             <button class="mini-action-btn" id="adjustBtn" type="button">Edit</button>
-            <button class="mini-action-btn" id="deleteBtn" type="button">Delete</button>
             <button class="mini-action-btn" id="arrangeBtn" type="button">Arrange</button>
           </div>
-          <button class="primary-btn" id="addPageBtn" type="button">+ Add page</button>
         </div>
       </footer>
     </div>
