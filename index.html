@@ -22,6 +22,10 @@
           <div class="camera-stage">
             <video id="camera" autoplay playsinline muted aria-label="Camera preview"></video>
             <canvas id="cameraOverlay" class="camera-overlay" aria-hidden="true"></canvas>
+            <div class="scan-frame" aria-hidden="true">
+              <div class="scan-frame__border"></div>
+              <div class="scan-frame__line"></div>
+            </div>
             <div id="guideHandles" class="guide-handles" aria-hidden="true">
               <button class="handle" data-index="0" aria-label="Top left corner"></button>
               <button class="handle" data-index="1" aria-label="Top right corner"></button>
@@ -46,74 +50,40 @@
               <button class="handle" data-index="3" aria-label="Adjust bottom left corner"></button>
             </div>
           </div>
-          <div
-            class="filter-bar"
-            id="filterBar"
-            role="group"
-            aria-label="Scan filters"
-            aria-hidden="true"
-            data-open="false"
-          >
-            <button class="filter-btn" type="button" data-filter="blackWhite" aria-pressed="true" data-active="true">
-              <span class="filter-title">Scan</span>
-            </button>
-            <button class="filter-btn" type="button" data-filter="grayscale" aria-pressed="false" data-active="false">
-              <span class="filter-title">Grayscale</span>
-            </button>
-            <button class="filter-btn" type="button" data-filter="color" aria-pressed="false" data-active="false">
-              <span class="filter-title">Color</span>
-            </button>
-          </div>
         </section>
         <div id="uploadDropZone" class="upload-dropzone" aria-hidden="true">
           <div class="dropzone-content">
-            <span class="dropzone-icon" aria-hidden="true">📄</span>
-            <p>Drop a document image to import</p>
+            <span class="dropzone-icon" aria-hidden="true"></span>
+            <p>Drop an image to add it</p>
           </div>
         </div>
       </main>
       <footer class="controls">
-        <div class="controls-row controls-row--live" data-screen="live">
-          <button class="control-pill" id="galleryBtn" type="button">
-            <span class="pill-icon" aria-hidden="true">🗂️</span>
-            <span class="pill-label">Select from files</span>
-          </button>
+        <div class="controls-panel controls-panel--live" data-screen="live">
+          <button class="control-btn" id="galleryBtn" type="button">Files</button>
           <button class="capture-btn" id="captureBtn" type="button" aria-label="Capture scan">
             <span class="capture-ring" aria-hidden="true"></span>
             <span class="capture-inner" aria-hidden="true"></span>
           </button>
-          <button class="control-pill" id="torchBtn" type="button" aria-pressed="false" data-active="false">
-            <span class="pill-icon" aria-hidden="true">💡</span>
-            <span class="pill-label">Flashlight</span>
-          </button>
+          <button class="control-btn" id="torchBtn" type="button" aria-pressed="false" data-active="false">Flash</button>
         </div>
-        <div class="controls-row controls-row--preview" data-screen="preview">
-          <button class="primary-action-btn" id="saveBtn" type="button" disabled hidden>
-            <span class="action-icon" aria-hidden="true">⬆️</span>
-            <span class="action-label">
-              <span class="action-title">Upload scan</span>
-              <span class="action-subtitle">Save the enhanced image</span>
-            </span>
-          </button>
-          <div class="secondary-actions" role="group" aria-label="Scan tools">
-            <button class="secondary-action-btn" id="adjustBtn" type="button">
-              <span class="action-icon" aria-hidden="true">✏️</span>
-              <span class="action-label">Edit scan</span>
-            </button>
-            <button class="secondary-action-btn" id="filterToggleBtn" type="button" aria-expanded="false">
-              <span class="action-icon" aria-hidden="true">🎚️</span>
-              <span class="action-label">Filter: <span data-filter-summary>Scan</span></span>
-            </button>
-            <button class="secondary-action-btn secondary-action-btn--ghost" id="retakeBtn" type="button">
-              <span class="action-icon" aria-hidden="true">🔁</span>
-              <span class="action-label">Retrace</span>
-            </button>
+        <div class="controls-panel controls-panel--preview" data-screen="preview">
+          <button class="primary-action" id="saveBtn" type="button" disabled hidden>Upload</button>
+          <div class="preview-actions" role="group" aria-label="Scan tools">
+            <button class="secondary-action" id="adjustBtn" type="button">Edit</button>
+            <label class="filter-control">
+              <span class="filter-label">Filter</span>
+              <select id="filterSelect" aria-label="Select filter" disabled>
+                <option value="blackWhite">Scan</option>
+                <option value="grayscale">Grayscale</option>
+                <option value="color">Color</option>
+              </select>
+            </label>
+            <button class="secondary-action" id="retakeBtn" type="button">Retrace</button>
           </div>
         </div>
       </footer>
-      <p class="control-hint" id="controlHint" role="status" aria-live="polite">
-        Snap a scan, pick a file, or turn on the light.
-      </p>
+      <p class="control-hint" id="controlHint" role="status" aria-live="polite">Capture, files, or flash.</p>
     </div>
     <input id="galleryInput" type="file" accept="image/*" capture="environment" hidden />
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" aria-hidden="true"></div>
