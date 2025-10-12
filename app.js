@@ -604,6 +604,14 @@ function handleDetectionWorkerMessage(event) {
       console.error("Detector worker error", data.message);
       break;
     }
+    case "init-error": {
+      console.warn("Detector worker unavailable", data.message);
+      stopDetectionWorker();
+      if (ACTIVE_FLAGS.enableClassicDetector) {
+        startClassicDetection();
+      }
+      break;
+    }
     case "ml-error": {
       detectionWorkerBusy = false;
       console.warn("Document ML pre-filter failed", data.error);
