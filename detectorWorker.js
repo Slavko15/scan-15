@@ -2,15 +2,20 @@ const OPENCV_CDN = "https://docs.opencv.org/4.x/";
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/";
 
 const PROCESS_WIDTH = 640;
-const MIN_CONFIDENT_FRAMES = 3;
 const LOSS_THRESHOLD = 6;
 const QUAD_HISTORY_LIMIT = 6;
 const QUAD_RESET_MOVEMENT_PX = 120;
 const QUAD_RESET_AREA_RATIO = 0.45;
 const QUAD_STABILITY_WINDOW = 4;
 const QUAD_STABILITY_THRESHOLD = 22;
-const QUAD_MIN_AREA_RATIO = 0.05;
-const QUAD_MAX_RECT_DEVIATION = 24;
+const QUAD_MIN_AREA_RATIO = 0.12;
+const QUAD_MAX_AREA_RATIO = 0.95;
+const QUAD_MIN_RECTANGULARITY = 0.75;
+const QUAD_ASPECT_MIN = 0.6;
+const QUAD_ASPECT_MAX = 1.8;
+const QUAD_APPROX_EPSILON = 0.02;
+const QUAD_READY_FRAMES = 5;
+const QUAD_READY_IOU = 0.85;
 const AUTO_CAPTURE_HOLD_MS = 650;
 const AUTO_CAPTURE_TIMEOUT_MS = 2200;
 
@@ -36,9 +41,15 @@ let lastStableAt = 0;
 let autoCaptureArmed = false;
 let autoCaptureCooldown = 0;
 let processingEnabled = true;
+let steadyCandidate = null;
+let steadyFrames = 0;
 
 function now() {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
 }
 
 function ensureCanvas(width, height) {
@@ -175,6 +186,46 @@ function quadMovement(a, b) {
   return movement / a.length;
 }
 
+function quadIoU(a, b) {
+  if (!a || !b || a.length !== 4 || b.length !== 4) return 0;
+  const width = Math.max(videoSize.width, 1);
+  const height = Math.max(videoSize.height, 1);
+  const size = 256;
+  const scaleX = size / width;
+  const scaleY = size / height;
+
+  const buildMask = (quad) => {
+    const mask = cv.Mat.zeros(size, size, cv.CV_8UC1);
+    const pts = new cv.Mat(4, 1, cv.CV_32SC2);
+    for (let i = 0; i < 4; i += 1) {
+      const ptr = pts.intPtr(i, 0);
+      ptr[0] = Math.round(clamp(quad[i].x * scaleX, 0, size - 1));
+      ptr[1] = Math.round(clamp(quad[i].y * scaleY, 0, size - 1));
+    }
+    const vector = new cv.MatVector();
+    vector.push_back(pts);
+    cv.fillPoly(mask, vector, new cv.Scalar(255));
+    vector.delete();
+    pts.delete();
+    return mask;
+  };
+
+  const maskA = buildMask(a);
+  const maskB = buildMask(b);
+  const intersection = new cv.Mat();
+  const unionMat = new cv.Mat();
+  cv.bitwise_and(maskA, maskB, intersection);
+  cv.bitwise_or(maskA, maskB, unionMat);
+  const inter = cv.countNonZero(intersection);
+  const uni = cv.countNonZero(unionMat);
+  maskA.delete();
+  maskB.delete();
+  intersection.delete();
+  unionMat.delete();
+  if (!uni) return 0;
+  return inter / uni;
+}
+
 function resetQuadHistory() {
   quadHistory = [];
   smoothedQuad = null;
@@ -183,6 +234,8 @@ function resetQuadHistory() {
   lostFrames = 0;
   autoCaptureArmed = false;
   lastStableAt = 0;
+  steadyCandidate = null;
+  steadyFrames = 0;
 }
 
 function shouldResetQuadHistory(nextQuad) {
@@ -237,95 +290,128 @@ function updateQuadHistory(quad) {
 
 function detectEdges(srcMat, width, height) {
   const gray = new cv.Mat();
-  const normalized = new cv.Mat();
+  const enhanced = new cv.Mat();
   const blurred = new cv.Mat();
   const edges = new cv.Mat();
+  const paperMask = new cv.Mat();
+  const finalMask = new cv.Mat();
   const hierarchy = new cv.Mat();
   const contours = new cv.MatVector();
-  let mask = null;
-  let masked = null;
 
   try {
     cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY, 0);
-    cv.equalizeHist(gray, normalized);
-    cv.GaussianBlur(normalized, blurred, new cv.Size(5, 5), 1.2, 1.2, cv.BORDER_REPLICATE);
-    cv.Canny(blurred, edges, 32, 96, 3, false);
-    const edgeKernel = cv.Mat.ones(3, 3, cv.CV_8U);
+    let claheInstance = null;
+    if (typeof cv.createCLAHE === "function") {
+      claheInstance = cv.createCLAHE(2.0, new cv.Size(8, 8));
+      claheInstance.apply(gray, enhanced);
+    } else {
+      cv.equalizeHist(gray, enhanced);
+    }
+
+    cv.GaussianBlur(enhanced, blurred, new cv.Size(5, 5), 0, 0, cv.BORDER_REPLICATE);
+
+    cv.Canny(blurred, edges, 38, 110, 3, true);
+    const edgeKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
     cv.dilate(edges, edges, edgeKernel);
-    cv.erode(edges, edges, edgeKernel);
     edgeKernel.delete();
 
-    const brightMask = new cv.Mat();
-    const brightClosed = new cv.Mat();
-    const brightEdges = new cv.Mat();
-    const brightKernel = cv.Mat.ones(5, 5, cv.CV_8U);
+    const blockSize = ensureOdd(clamp(Math.round(Math.min(width, height) / 16), 25, 41));
+    const cValue = clamp(9, 5, 12);
     cv.adaptiveThreshold(
-      normalized,
-      brightMask,
+      blurred,
+      paperMask,
       255,
       cv.ADAPTIVE_THRESH_GAUSSIAN_C,
-      cv.THRESH_BINARY,
-      21,
-      -6
+      cv.THRESH_BINARY_INV,
+      blockSize,
+      cValue
     );
-    cv.morphologyEx(brightMask, brightClosed, cv.MORPH_CLOSE, brightKernel);
-    cv.Canny(brightClosed, brightEdges, 24, 72, 3, false);
-    cv.bitwise_or(edges, brightEdges, edges);
-    brightMask.delete();
-    brightClosed.delete();
-    brightEdges.delete();
-    brightKernel.delete();
+    const openKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+    cv.morphologyEx(paperMask, paperMask, cv.MORPH_OPEN, openKernel);
+    openKernel.delete();
+    const closeKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+    cv.morphologyEx(paperMask, paperMask, cv.MORPH_CLOSE, closeKernel);
+    closeKernel.delete();
 
-    cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+    cv.bitwise_or(edges, paperMask, finalMask);
+
+    cv.findContours(finalMask, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
     let bestScore = 0;
     let bestQuad = null;
 
     for (let i = 0; i < contours.size(); i += 1) {
       const contour = contours.get(i);
-      const peri = cv.arcLength(contour, true);
-      const approx = new cv.Mat();
-      cv.approxPolyDP(contour, approx, 0.02 * peri, true);
-      if (approx.rows === 4) {
-        const pts = [];
-        for (let j = 0; j < 4; j += 1) {
-          const point = approx.intPtr(j);
-          pts.push({ x: point[0], y: point[1] });
-        }
-        const ordered = orderClockwise(pts);
-        const area = quadArea(ordered);
-        const areaRatio = area / (width * height);
-        if (areaRatio < QUAD_MIN_AREA_RATIO) {
-          approx.delete();
-          contour.delete();
-          continue;
-        }
-        const deviation = quadRectangularDeviation(ordered);
-        if (deviation > QUAD_MAX_RECT_DEVIATION) {
-          approx.delete();
-          contour.delete();
-          continue;
-        }
-        const shapeScore = 1 - deviation / QUAD_MAX_RECT_DEVIATION;
-        const score = area * shapeScore;
-        if (score > bestScore) {
-          bestScore = score;
-          bestQuad = ordered;
-        }
+      const area = cv.contourArea(contour);
+      const areaRatio = area / (width * height);
+      if (areaRatio < QUAD_MIN_AREA_RATIO || areaRatio > QUAD_MAX_AREA_RATIO) {
+        contour.delete();
+        continue;
       }
+
+      const perimeter = cv.arcLength(contour, true);
+      const approx = new cv.Mat();
+      cv.approxPolyDP(contour, approx, perimeter * QUAD_APPROX_EPSILON, true);
+      if (approx.rows !== 4) {
+        approx.delete();
+        contour.delete();
+        continue;
+      }
+
+      const hull = new cv.Mat();
+      cv.convexHull(approx, hull, true, true);
+      const isConvex = hull.rows === approx.rows;
+      hull.delete();
+      if (!isConvex) {
+        approx.delete();
+        contour.delete();
+        continue;
+      }
+
+      const points = [];
+      for (let j = 0; j < 4; j += 1) {
+        const ptr = approx.intPtr(j, 0);
+        points.push({ x: ptr[0], y: ptr[1] });
+      }
+      const ordered = orderClockwise(points);
+
+      const rect = cv.boundingRect(approx);
+      const rectArea = rect.width * rect.height;
+      const rectangularity = rectArea > 0 ? area / rectArea : 0;
+      if (rectangularity < QUAD_MIN_RECTANGULARITY) {
+        approx.delete();
+        contour.delete();
+        continue;
+      }
+
+      const aspect = rect.height && rect.width ? rect.width / rect.height : 1;
+      if (aspect < QUAD_ASPECT_MIN || aspect > QUAD_ASPECT_MAX) {
+        approx.delete();
+        contour.delete();
+        continue;
+      }
+
+      const score = area * rectangularity;
+      if (score > bestScore) {
+        bestScore = score;
+        bestQuad = ordered;
+      }
+
       approx.delete();
       contour.delete();
     }
+
+    if (claheInstance) claheInstance.delete();
     return bestQuad;
   } finally {
     gray.delete();
-    normalized.delete();
+    enhanced.delete();
     blurred.delete();
     edges.delete();
+    paperMask.delete();
+    finalMask.delete();
     hierarchy.delete();
     contours.delete();
-    if (mask) mask.delete();
-    if (masked) masked.delete();
   }
 }
 
@@ -448,6 +534,8 @@ async function detectDocument(bitmap, metadata) {
     if (!quad) {
       lostFrames += 1;
       confidentFrames = 0;
+      steadyCandidate = null;
+      steadyFrames = 0;
       if (lostFrames >= LOSS_THRESHOLD) {
         resetQuadHistory();
       }
@@ -461,7 +549,19 @@ async function detectDocument(bitmap, metadata) {
     }
     const stabilized = updateQuadHistory(mapped);
     smoothedQuad = cloneQuad(stabilized);
-    confidentFrames += 1;
+    if (!steadyCandidate) {
+      steadyCandidate = cloneQuad(smoothedQuad);
+      steadyFrames = 1;
+    } else {
+      const iou = quadIoU(steadyCandidate, smoothedQuad);
+      if (Number.isFinite(iou) && iou >= QUAD_READY_IOU) {
+        steadyFrames = Math.min(steadyFrames + 1, QUAD_READY_FRAMES + 2);
+      } else {
+        steadyFrames = 1;
+      }
+      steadyCandidate = cloneQuad(smoothedQuad);
+    }
+    confidentFrames = steadyFrames;
     lostFrames = 0;
     return smoothedQuad;
   } finally {
@@ -515,12 +615,11 @@ async function handleFrameMessage(data) {
   try {
     const quad = await detectDocument(bitmap, metadata);
     const fps = updateFps();
-    const confident = Boolean(
-      quad &&
-        confidentFrames >= MIN_CONFIDENT_FRAMES &&
-        Number.isFinite(quadStabilityScore) &&
-        quadStabilityScore <= QUAD_STABILITY_THRESHOLD
-    );
+    const readyFramesMet = quad && steadyFrames >= QUAD_READY_FRAMES;
+    const stabilityMet = Number.isFinite(quadStabilityScore)
+      ? quadStabilityScore <= QUAD_STABILITY_THRESHOLD
+      : true;
+    const confident = Boolean(quad && readyFramesMet && stabilityMet);
     const autoCapture = evaluateAutoCapture(confident);
     self.postMessage({
       type: "result",

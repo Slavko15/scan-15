@@ -4,7 +4,9 @@ const DEBUG_VIEWS = [
   { key: "preprocessed", label: "Preprocessed" },
   { key: "blurred", label: "Blurred" },
   { key: "binary", label: "Binary / Threshold" },
+  { key: "paperMask", label: "Paper Mask" },
   { key: "edges", label: "Edges" },
+  { key: "finalMask", label: "Final Mask" },
   { key: "contours", label: "Contours" },
   { key: "largestContour", label: "Largest Contour" },
   { key: "quad", label: "Quad Warp" },
@@ -171,16 +173,6 @@ function getPerspectiveSize(settings, quad) {
   };
 }
 
-function ratioRange(value, tolerance) {
-  const minLoose = 0.18;
-  const maxLoose = 5.2;
-  const minStrict = 0.66;
-  const maxStrict = 1.55;
-  const min = minLoose + (minStrict - minLoose) * tolerance;
-  const max = maxLoose - (maxLoose - maxStrict) * tolerance;
-  return value >= min && value <= max;
-}
-
 function computePerspectiveScore(contour) {
   if (!contour) return 0;
   const rect = cv.minAreaRect(contour);
@@ -312,28 +304,80 @@ export class DocumentPipeline {
       const mat = new cv.Mat();
       const { cannyLow, cannyHigh, aperture, dilateKernel, dilateIterations } = settings.edges;
       cv.Canny(binary, mat, cannyLow, cannyHigh, aperture, true);
-      if (dilateIterations > 0 && dilateKernel > 1) {
+      if (dilateKernel > 1) {
         const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(dilateKernel, dilateKernel));
-        cv.dilate(mat, mat, kernel, new cv.Point(-1, -1), dilateIterations);
+        const iterations = Math.max(dilateIterations, 1);
+        cv.dilate(mat, mat, kernel, new cv.Point(-1, -1), iterations);
         kernel.delete();
       }
       return mat;
     });
     stageMats.edges = edges.clone();
 
+    const paperMask = timeStage(times, "paperMask", () => {
+      const normalized = new cv.Mat();
+      let claheInstance = null;
+      if (typeof cv.createCLAHE === "function") {
+        claheInstance = cv.createCLAHE(2.0, new cv.Size(8, 8));
+        claheInstance.apply(gray, normalized);
+      } else {
+        cv.equalizeHist(gray, normalized);
+      }
+      const blurredMask = new cv.Mat();
+      cv.GaussianBlur(normalized, blurredMask, new cv.Size(5, 5), 0, 0, cv.BORDER_REPLICATE);
+
+      const mask = new cv.Mat();
+      const blockSize = ensureOdd(clamp(settings.threshold.adaptiveBlock ?? 31, 25, 41));
+      const cValue = clamp(settings.threshold.adaptiveC ?? 8, 5, 12);
+      cv.adaptiveThreshold(
+        blurredMask,
+        mask,
+        255,
+        cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv.THRESH_BINARY_INV,
+        blockSize,
+        cValue
+      );
+
+      const openKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
+      cv.morphologyEx(mask, mask, cv.MORPH_OPEN, openKernel);
+      openKernel.delete();
+
+      const closeKernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+      cv.morphologyEx(mask, mask, cv.MORPH_CLOSE, closeKernel);
+      closeKernel.delete();
+
+      if (claheInstance) claheInstance.delete();
+      normalized.delete();
+      blurredMask.delete();
+      return mask;
+    });
+    stageMats.paperMask = paperMask.clone();
+
+    const finalMask = timeStage(times, "finalMask", () => {
+      const combined = new cv.Mat();
+      cv.bitwise_or(edges, paperMask, combined);
+      return combined;
+    });
+    stageMats.finalMask = finalMask.clone();
+
     let bestCandidate = null;
-    const contourOut = new cv.Mat.zeros(edges.rows, edges.cols, cv.CV_8UC1);
-    const largestOut = new cv.Mat.zeros(edges.rows, edges.cols, cv.CV_8UC1);
+    const contourOut = new cv.Mat.zeros(finalMask.rows, finalMask.cols, cv.CV_8UC1);
+    const largestOut = new cv.Mat.zeros(finalMask.rows, finalMask.cols, cv.CV_8UC1);
 
     timeStage(times, "contours", () => {
       const contours = new cv.MatVector();
       const hierarchy = new cv.Mat();
       const retrieval = settings.contours.retrieval === "external" ? cv.RETR_EXTERNAL : cv.RETR_LIST;
-      cv.findContours(edges, contours, hierarchy, retrieval, cv.CHAIN_APPROX_SIMPLE);
-      const frameArea = edges.rows * edges.cols;
+      cv.findContours(finalMask, contours, hierarchy, retrieval, cv.CHAIN_APPROX_SIMPLE);
+      const frameArea = finalMask.rows * finalMask.cols;
       let largestArea = 0;
 
       const requireQuad = settings.contours.onlyQuads !== false;
+      const minAreaRatio = clamp(settings.contours.minArea ?? 0.12, 0.01, 0.9);
+      const maxAreaRatio = clamp(settings.contours.maxArea ?? 0.95, minAreaRatio, 0.99);
+      const epsilonPercent = typeof settings.contours.epsilon === "number" ? settings.contours.epsilon / 100 : 0.02;
+      const epsilonRatio = clamp(settings.contours.epsilonRatio ?? epsilonPercent || 0.02, 0.015, 0.025);
 
       for (let i = 0; i < contours.size(); i += 1) {
         const contour = contours.get(i);
@@ -349,13 +393,13 @@ export class DocumentPipeline {
 
           const area = cv.contourArea(contour);
           const areaRatio = area / frameArea;
-          if (areaRatio < settings.contours.minArea) {
+          if (areaRatio < minAreaRatio || areaRatio > maxAreaRatio) {
             diag.rejections.push({ reason: "area", value: areaRatio.toFixed(3) });
             continue;
           }
 
           const perimeter = cv.arcLength(contour, true);
-          const epsilon = perimeter * (settings.contours.epsilon / 100);
+          const epsilon = perimeter * epsilonRatio;
           const approx = new cv.Mat();
           cv.approxPolyDP(contour, approx, epsilon, true);
           const approxPointCount = approx.rows;
@@ -402,7 +446,7 @@ export class DocumentPipeline {
           }
 
           const ratio = rect.height && rect.width ? rect.width / rect.height : 1;
-          if (!ratioRange(ratio, settings.contours.aspectTolerance)) {
+          if (ratio < 0.6 || ratio > 1.8) {
             diag.rejections.push({ reason: "ratio", value: ratio.toFixed(2) });
             approx.delete();
             continue;
@@ -510,6 +554,8 @@ export class DocumentPipeline {
     blurred.delete();
     binary.delete();
     edges.delete();
+    paperMask.delete();
+    finalMask.delete();
     if (warped) warped.delete();
     if (enhanced) enhanced.delete();
 
