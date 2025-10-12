@@ -79,10 +79,7 @@ const adjustCanvas = document.getElementById("adjustCanvas");
 const adjustCtx = adjustCanvas.getContext("2d");
 const adjustHandleContainer = document.getElementById("adjustHandles");
 const adjustHandles = document.querySelectorAll("#adjustHandles .handle");
-const filterBar = document.getElementById("filterBar");
-const filterButtons = document.querySelectorAll("#filterBar [data-filter]");
-const filterToggleBtn = document.getElementById("filterToggleBtn");
-const filterSummaryEl = filterToggleBtn?.querySelector("[data-filter-summary]");
+const filterSelect = document.getElementById("filterSelect");
 const scannerApp = document.querySelector(".scanner-app");
 if (scannerApp) {
   scannerApp.dataset.status = "search";
@@ -106,12 +103,7 @@ adjustCanvas.dataset.active = "false";
 
 const retakeBtn = document.getElementById("retakeBtn");
 const adjustBtn = document.getElementById("adjustBtn");
-const adjustLabelEl = adjustBtn?.querySelector(".action-label");
 const saveBtn = document.getElementById("saveBtn");
-const saveSubtitleEl = saveBtn?.querySelector(".action-subtitle");
-const liveControls = document.querySelector('.controls-row[data-screen="live"]');
-const previewControls = document.querySelector('.controls-row[data-screen="preview"]');
-let filterPanelOpen = false;
 
 let cvReady = false;
 let animationHandle = null;
@@ -196,36 +188,18 @@ function updateAutoCaptureUI() {
 }
 
 updateAutoCaptureUI();
+updateFilterButtons();
 
 function getFilterLabel(mode) {
   return FILTER_LABELS[mode] ?? FILTER_LABELS[FILTER_MODES.SCAN];
 }
 
-function updateFilterSummary() {
+function updateFilterControl() {
+  if (!filterSelect) return;
+  filterSelect.value = currentFilterMode;
   const label = getFilterLabel(currentFilterMode);
-  if (filterSummaryEl) {
-    filterSummaryEl.textContent = label;
-  }
-  if (filterToggleBtn) {
-    filterToggleBtn.setAttribute("aria-label", `Filter: ${label}`);
-  }
-}
-
-function setFilterPanelVisible(visible) {
-  filterPanelOpen = visible;
-  if (!filterBar || !filterToggleBtn) return;
-  filterBar.dataset.open = visible ? "true" : "false";
-  filterBar.setAttribute("aria-hidden", visible ? "false" : "true");
-  filterToggleBtn.dataset.active = visible ? "true" : "false";
-  filterToggleBtn.setAttribute("aria-expanded", visible ? "true" : "false");
-  if (!visible) {
-    filterToggleBtn.blur?.();
-  }
-}
-
-function toggleFilterPanel() {
-  if (adjustActive) return;
-  setFilterPanelVisible(!filterPanelOpen);
+  filterSelect.setAttribute("aria-label", `Filter ${label}`);
+  filterSelect.title = `Filter: ${label}`;
 }
 
 function updateFlowUI(screen) {
@@ -235,8 +209,8 @@ function updateFlowUI(screen) {
       scannerApp.dataset.status = "preview";
       if (statusLabel) {
         statusLabel.textContent = adjustActive
-          ? "Fine-tune the corners of your scan"
-          : "Preview ready — upload or adjust";
+          ? "Adjust corners before upload"
+          : "Preview ready";
       }
     } else if (screen === "live" && scannerApp.dataset.status === "preview") {
       scannerApp.dataset.status = "search";
@@ -265,27 +239,20 @@ function updateFlowUI(screen) {
   if (adjustBtn) {
     adjustBtn.hidden = screen !== "preview";
   }
-  if (filterToggleBtn) {
+  if (filterSelect) {
     if (screen !== "preview") {
-      filterToggleBtn.disabled = true;
-      filterToggleBtn.setAttribute("aria-disabled", "true");
-      setFilterPanelVisible(false);
+      filterSelect.disabled = true;
     } else {
-      const disabled = adjustActive;
-      filterToggleBtn.disabled = disabled;
-      filterToggleBtn.setAttribute("aria-disabled", disabled ? "true" : "false");
-      if (disabled) {
-        setFilterPanelVisible(false);
-      }
+      filterSelect.disabled = adjustActive;
     }
   }
   if (controlHint) {
     controlHint.textContent =
       screen === "preview"
         ? adjustActive
-          ? "Drag each corner to refine the scan, then upload or retrace."
-          : "Upload, edit the scan, try filters, or retrace."
-        : "Snap a scan, pick a file, or turn on the light.";
+          ? "Adjust, upload, or retrace."
+          : "Upload, edit, filter, retrace."
+        : "Capture, files, or flash.";
   }
 }
 
@@ -619,17 +586,17 @@ function drawGuide(quad, confident, displayRect) {
 
 function updateStatus(confident, lowFps = false, calibrating = false) {
   if (confident) {
-    statusLabel.textContent = "Hold steady — ready to capture";
+    statusLabel.textContent = "Hold steady to capture";
     if (scannerApp) {
       scannerApp.dataset.status = "ready";
     }
   } else if (calibrating) {
-    statusLabel.textContent = "Hold steady while we fine-tune";
+    statusLabel.textContent = "Hold steady, calibrating";
     if (scannerApp) {
       scannerApp.dataset.status = "calibrating";
     }
   } else if (lowFps) {
-    statusLabel.textContent = "Improving camera clarity…";
+    statusLabel.textContent = "Optimizing clarity…";
     if (scannerApp) {
       scannerApp.dataset.status = "calibrating";
     }
@@ -1209,7 +1176,6 @@ function stopCamera() {
 }
 
 function switchScreen(screen) {
-  setFilterPanelVisible(false);
   if (screen === "preview") {
     liveMode = false;
     detectionWorker?.postMessage({ type: "toggle-processing", enabled: false });
@@ -1233,18 +1199,16 @@ function switchScreen(screen) {
     if (adjustBtn) {
       adjustBtn.dataset.active = "false";
       adjustBtn.setAttribute("aria-pressed", "false");
-    }
-    if (adjustLabelEl) {
-      adjustLabelEl.textContent = "Edit scan";
-    }
-    if (saveSubtitleEl) {
-      saveSubtitleEl.textContent = "Save the enhanced image";
+      adjustBtn.textContent = "Edit";
     }
     adjustCanvas.dataset.active = "false";
     adjustCanvas.setAttribute("aria-hidden", "true");
     adjustHandleContainer.setAttribute("aria-hidden", "true");
     adjustHandleContainer.dataset.interactive = "false";
     adjustActive = false;
+    if (filterSelect) {
+      filterSelect.disabled = true;
+    }
     pointerState = null;
     updateFlowUI("live");
   }
@@ -1258,13 +1222,7 @@ function drawPreview(mat) {
 }
 
 function updateFilterButtons() {
-  if (!filterButtons?.length) return;
-  filterButtons.forEach((btn) => {
-    const active = btn.dataset.filter === currentFilterMode;
-    btn.dataset.active = active ? "true" : "false";
-    btn.setAttribute("aria-pressed", active ? "true" : "false");
-  });
-  updateFilterSummary();
+  updateFilterControl();
 }
 
 function setFilterMode(mode) {
@@ -1527,16 +1485,13 @@ function startAdjustMode() {
   adjustCanvas.setAttribute("aria-hidden", "false");
   adjustHandleContainer.setAttribute("aria-hidden", "false");
   adjustHandleContainer.dataset.interactive = "true";
-  setFilterPanelVisible(false);
   if (adjustBtn) {
     adjustBtn.dataset.active = "true";
     adjustBtn.setAttribute("aria-pressed", "true");
+    adjustBtn.textContent = "Done";
   }
-  if (adjustLabelEl) {
-    adjustLabelEl.textContent = "Done editing";
-  }
-  if (saveSubtitleEl) {
-    saveSubtitleEl.textContent = "Finish editing to upload";
+  if (filterSelect) {
+    filterSelect.disabled = true;
   }
   drawAdjustView();
   showToast("Adjust corners enabled");
@@ -1552,12 +1507,10 @@ function stopAdjustMode() {
   if (adjustBtn) {
     adjustBtn.dataset.active = "false";
     adjustBtn.setAttribute("aria-pressed", "false");
+    adjustBtn.textContent = "Edit";
   }
-  if (adjustLabelEl) {
-    adjustLabelEl.textContent = "Edit scan";
-  }
-  if (saveSubtitleEl) {
-    saveSubtitleEl.textContent = "Save the enhanced image";
+  if (filterSelect) {
+    filterSelect.disabled = false;
   }
   pointerState = null;
   showToast("Adjust corners disabled");
@@ -1659,7 +1612,6 @@ function retake(message = "Retake started") {
   defaultQuad = null;
   defaultQuadSize = { width: 0, height: 0 };
   resetLiveDetection();
-  setFilterPanelVisible(false);
   switchScreen("live");
   showToast(message);
 }
@@ -1716,13 +1668,18 @@ function handleResize() {
 
 window.addEventListener("resize", handleResize);
 
-filterButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    const mode = button.dataset.filter;
-    if (mode) {
-      setFilterMode(mode);
-    }
-  });
+filterSelect?.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement)) {
+    updateFilterButtons();
+    return;
+  }
+  const mode = select.value;
+  if (mode) {
+    setFilterMode(mode);
+  } else {
+    updateFilterButtons();
+  }
 });
 updateFilterButtons();
 
@@ -1745,7 +1702,6 @@ adjustBtn?.addEventListener("click", () => {
   if (!adjustActive) startAdjustMode();
   else stopAdjustMode();
 });
-filterToggleBtn?.addEventListener("click", toggleFilterPanel);
 saveBtn?.addEventListener("click", saveScan);
 
 galleryInput?.addEventListener("change", async (event) => {
