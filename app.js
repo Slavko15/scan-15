@@ -15,6 +15,36 @@ const CANNY_LOW_THRESHOLD = 40;
 const CANNY_HIGH_THRESHOLD = 110;
 const QUAD_MIN_AREA_RATIO = 0.05;
 const QUAD_MAX_RECT_DEVIATION = 24;
+const AUTO_CAPTURE_HOLD_MS = 650;
+const AUTO_CAPTURE_COOLDOWN_MS = 2500;
+
+const FEATURE_FLAGS = {
+  enableNextGenDetector: true,
+  enableClassicDetector: true,
+  enableAutoCapture: true,
+  enableMLPrefilter: true
+};
+
+const FLAG_OVERRIDES = (() => {
+  if (typeof window === "undefined") return {};
+  const params = new URLSearchParams(window.location.search);
+  const overrides = {};
+  if (params.has("nextGenDetection")) {
+    overrides.enableNextGenDetector = params.get("nextGenDetection") !== "0";
+  }
+  if (params.has("classicDetection")) {
+    overrides.enableClassicDetector = params.get("classicDetection") === "1";
+  }
+  if (params.has("autoCapture")) {
+    overrides.enableAutoCapture = params.get("autoCapture") !== "0";
+  }
+  if (params.has("mlPrefilter")) {
+    overrides.enableMLPrefilter = params.get("mlPrefilter") !== "0";
+  }
+  return overrides;
+})();
+
+const ACTIVE_FLAGS = { ...FEATURE_FLAGS, ...FLAG_OVERRIDES };
 
 const videoEl = document.getElementById("camera");
 const overlayCanvas = document.getElementById("cameraOverlay");
@@ -74,6 +104,7 @@ let cvReady = false;
 let animationHandle = null;
 let cameraStream = null;
 let videoTrack = null;
+let imageCapture = null;
 let torchEnabled = false;
 let lastFrameTime = performance.now();
 let frameCounter = 0;
@@ -96,6 +127,18 @@ let toastTimeoutId = null;
 let currentFilterMode = FILTER_MODES.BLACK_WHITE;
 let quadHistory = [];
 let quadStabilityScore = Infinity;
+let detectionWorker = null;
+let detectionFrameRequestId = null;
+let detectionWorkerReady = false;
+let detectionWorkerBusy = false;
+let detectionSupportsAutoCapture = false;
+let nextGenDetectionActive = false;
+let autoCapturePending = false;
+let autoCaptureLastTrigger = 0;
+let manualCaptureInFlight = false;
+let lastWorkerFps = 0;
+let autoCaptureTimerId = null;
+let videoResizeObserver = null;
 
 const processCanvas = document.createElement("canvas");
 const processCtx = processCanvas.getContext("2d", { willReadFrequently: true });
@@ -474,6 +517,265 @@ function updateStatus(confident, lowFps = false, calibrating = false) {
   }
 }
 
+function supportsNextGenDetection() {
+  return (
+    typeof Worker !== "undefined" &&
+    typeof OffscreenCanvas !== "undefined" &&
+    typeof createImageBitmap === "function" &&
+    videoEl &&
+    typeof videoEl.requestVideoFrameCallback === "function"
+  );
+}
+
+function getDetectionModelConfig() {
+  if (!ACTIVE_FLAGS.enableMLPrefilter) return null;
+  return {
+    url: "./models/document-segmentation.onnx",
+    input: { name: "input", shape: [1, 3, 256, 256] },
+    output: { name: "mask", threshold: 0.4 }
+  };
+}
+
+function stopDetectionWorker() {
+  if (detectionFrameRequestId && typeof videoEl?.cancelVideoFrameCallback === "function") {
+    videoEl.cancelVideoFrameCallback(detectionFrameRequestId);
+  }
+  detectionFrameRequestId = null;
+  detectionWorkerReady = false;
+  detectionWorkerBusy = false;
+  nextGenDetectionActive = false;
+  detectionSupportsAutoCapture = false;
+  if (detectionWorker) {
+    detectionWorker.terminate();
+  }
+  detectionWorker = null;
+}
+
+function scheduleNextVideoFrame() {
+  if (!nextGenDetectionActive || !videoEl) return;
+  detectionFrameRequestId = videoEl.requestVideoFrameCallback(handleVideoFrameForWorker);
+}
+
+async function handleVideoFrameForWorker(_now, metadata) {
+  if (!detectionWorker || !detectionWorkerReady || detectionWorkerBusy || !liveMode) {
+    scheduleNextVideoFrame();
+    return;
+  }
+  detectionWorkerBusy = true;
+  try {
+    const bitmap = await createImageBitmap(videoEl);
+    detectionWorker.postMessage(
+      {
+        type: "frame",
+        bitmap,
+        metadata
+      },
+      [bitmap]
+    );
+  } catch (err) {
+    detectionWorkerBusy = false;
+  }
+  scheduleNextVideoFrame();
+}
+
+function handleDetectionWorkerMessage(event) {
+  const { data } = event;
+  if (!data) return;
+  switch (data.type) {
+    case "ready": {
+      detectionWorkerReady = true;
+      detectionSupportsAutoCapture = Boolean(data.ml);
+      nextGenDetectionActive = true;
+      scheduleNextVideoFrame();
+      break;
+    }
+    case "result": {
+      detectionWorkerBusy = false;
+      lastWorkerFps = data.fps ?? lastWorkerFps;
+      handleDetectionResult(data);
+      break;
+    }
+    case "idle": {
+      detectionWorkerBusy = false;
+      break;
+    }
+    case "error": {
+      detectionWorkerBusy = false;
+      console.error("Detector worker error", data.message);
+      break;
+    }
+    case "ml-error": {
+      detectionWorkerBusy = false;
+      console.warn("Document ML pre-filter failed", data.error);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function triggerAutoCaptureFromWorker() {
+  if (!ACTIVE_FLAGS.enableAutoCapture) return;
+  const nowTs = performance.now();
+  if (nowTs - autoCaptureLastTrigger < AUTO_CAPTURE_COOLDOWN_MS) return;
+  if (!autoCapturePending && liveMode && !manualCaptureInFlight) {
+    autoCaptureLastTrigger = nowTs;
+    autoCapturePending = true;
+    openPreview(true).finally(() => {
+      autoCapturePending = false;
+    });
+  }
+}
+
+function handleDetectionResult(payload) {
+  const { quad, confident, stability, autoCapture, lostFrames: lost, fps: workerFps } = payload;
+  quadStabilityScore = stability ?? Infinity;
+  if (Array.isArray(quad) && quad.length === 4) {
+    smoothedQuad = cloneQuad(quad);
+    currentQuad = cloneQuad(quad);
+  } else {
+    smoothedQuad = null;
+  }
+  if (videoEl.videoWidth && videoEl.videoHeight) {
+    if (
+      !defaultQuad ||
+      defaultQuadSize.width !== videoEl.videoWidth ||
+      defaultQuadSize.height !== videoEl.videoHeight
+    ) {
+      defaultQuad = getDefaultQuad(videoEl.videoWidth, videoEl.videoHeight);
+      defaultQuadSize = { width: videoEl.videoWidth, height: videoEl.videoHeight };
+    }
+  }
+  const displayRect = overlayCanvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (displayRect.width && displayRect.height) {
+    ensureCanvasSize(overlayCanvas, displayRect.width * dpr, displayRect.height * dpr);
+    overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    overlayCtx.clearRect(0, 0, displayRect.width, displayRect.height);
+    const quadToDraw = currentQuad
+      ? cloneQuad(currentQuad)
+      : getDefaultQuad(videoEl.videoWidth, videoEl.videoHeight);
+    currentQuad = quadToDraw;
+    drawGuide(quadToDraw, confident, displayRect);
+  }
+  const lowFps = (workerFps ?? lastWorkerFps ?? 0) < LOW_FPS_THRESHOLD;
+  const calibrating = !confident && (Array.isArray(quad) || Number.isFinite(quadStabilityScore));
+  updateStatus(confident, lowFps, calibrating);
+  if (confident && !lastConfident) {
+    vibrate(HAPTIC_LIGHT);
+  }
+  lastConfident = confident;
+  lostFrames = lost ?? 0;
+  confidentFrames = confident ? Math.max(confidentFrames + 1, MIN_CONFIDENT_FRAMES) : 0;
+  if (!confident) {
+    clearAutoCaptureTimer();
+  }
+  if (autoCapture) {
+    triggerAutoCaptureFromWorker();
+  }
+}
+
+function startDetectionWorker() {
+  if (!supportsNextGenDetection()) return false;
+  stopClassicDetection();
+  stopDetectionWorker();
+  try {
+    detectionWorker = new Worker(new URL("./detectorWorker.js", import.meta.url));
+  } catch (err) {
+    console.warn("Unable to start detector worker", err);
+    detectionWorker = null;
+    return false;
+  }
+  detectionWorker.onmessage = handleDetectionWorkerMessage;
+  detectionWorker.onerror = (err) => {
+    console.error("Detector worker crashed", err.message);
+    stopDetectionWorker();
+    if (ACTIVE_FLAGS.enableClassicDetector) {
+      startClassicDetection();
+    }
+  };
+  const ratio = videoEl.videoHeight / Math.max(videoEl.videoWidth, 1);
+  const targetHeight = Math.round(PROCESS_WIDTH * ratio) || PROCESS_WIDTH;
+  const offscreen = new OffscreenCanvas(PROCESS_WIDTH, targetHeight);
+  detectionWorker.postMessage(
+    {
+      type: "init",
+      canvas: offscreen,
+      videoSize: { width: videoEl.videoWidth, height: videoEl.videoHeight },
+      enableML: ACTIVE_FLAGS.enableMLPrefilter,
+      model: getDetectionModelConfig()
+    },
+    [offscreen]
+  );
+  return true;
+}
+
+function startClassicDetection() {
+  if (!ACTIVE_FLAGS.enableClassicDetector) return;
+  stopDetectionWorker();
+  if (animationHandle) cancelAnimationFrame(animationHandle);
+  animationHandle = requestAnimationFrame(processFrame);
+}
+
+function stopClassicDetection() {
+  if (animationHandle) cancelAnimationFrame(animationHandle);
+  animationHandle = null;
+}
+
+function resetLiveDetection() {
+  smoothedQuad = null;
+  currentQuad = null;
+  quadHistory = [];
+  quadStabilityScore = Infinity;
+  confidentFrames = 0;
+  lostFrames = 0;
+  lastConfident = false;
+  clearAutoCaptureTimer();
+  autoCapturePending = false;
+  detectionWorker?.postMessage({ type: "reset" });
+}
+
+function clearAutoCaptureTimer() {
+  if (autoCaptureTimerId) {
+    window.clearTimeout(autoCaptureTimerId);
+    autoCaptureTimerId = null;
+  }
+}
+
+function scheduleAutoCapture() {
+  if (!ACTIVE_FLAGS.enableAutoCapture || autoCapturePending || manualCaptureInFlight) return;
+  const nowTs = performance.now();
+  if (nowTs - autoCaptureLastTrigger < AUTO_CAPTURE_COOLDOWN_MS) return;
+  clearAutoCaptureTimer();
+  autoCaptureTimerId = window.setTimeout(() => {
+    autoCaptureTimerId = null;
+    autoCaptureLastTrigger = performance.now();
+    autoCapturePending = true;
+    openPreview(true).finally(() => {
+      autoCapturePending = false;
+    });
+  }, AUTO_CAPTURE_HOLD_MS);
+}
+
+function isIOS() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const platform = navigator.platform || "";
+  return /iPad|iPhone|iPod/.test(ua) || (platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function ensureVideoResizeObserver() {
+  if (videoResizeObserver || typeof ResizeObserver === "undefined" || !videoEl) return;
+  videoResizeObserver = new ResizeObserver(() => {
+    if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+    detectionWorker?.postMessage({
+      type: "update-video-size",
+      videoSize: { width: videoEl.videoWidth, height: videoEl.videoHeight }
+    });
+  });
+  videoResizeObserver.observe(videoEl);
+}
+
 function mapDetectionToVideo(quad, scaleX, scaleY) {
   return quad.map((pt) => ({ x: pt.x * scaleX, y: pt.y * scaleY }));
 }
@@ -565,6 +867,9 @@ function updateFPS(now) {
 
 function processFrame() {
   animationHandle = requestAnimationFrame(processFrame);
+  if (!ACTIVE_FLAGS.enableClassicDetector || nextGenDetectionActive) {
+    return;
+  }
   if (!liveMode) return;
   if (!videoEl.videoWidth || !videoEl.videoHeight || !cvReady) return;
 
@@ -640,6 +945,12 @@ function processFrame() {
   currentQuad = smoothedQuad ? cloneQuad(smoothedQuad) : cloneQuad(defaultQuad);
   drawGuide(currentQuad, confident, displayRect);
   updateStatus(confident, lowFps, calibrating);
+
+  if (confident) {
+    scheduleAutoCapture();
+  } else {
+    clearAutoCaptureTimer();
+  }
 }
 
 async function startCamera() {
@@ -656,6 +967,35 @@ async function startCamera() {
     videoEl.srcObject = cameraStream;
     videoTrack = cameraStream.getVideoTracks()[0];
     checkTorchSupport();
+    ensureVideoResizeObserver();
+    try {
+      imageCapture = typeof ImageCapture !== "undefined" ? new ImageCapture(videoTrack) : null;
+    } catch (err) {
+      imageCapture = null;
+    }
+    ensureCvReady().catch((err) => {
+      console.warn("OpenCV load failed", err);
+    });
+    videoEl.addEventListener(
+      "loadedmetadata",
+      () => {
+        resetLiveDetection();
+        if (videoEl.videoWidth && videoEl.videoHeight) {
+          detectionWorker?.postMessage({
+            type: "update-video-size",
+            videoSize: { width: videoEl.videoWidth, height: videoEl.videoHeight }
+          });
+        }
+        const started =
+          ACTIVE_FLAGS.enableNextGenDetector && supportsNextGenDetection()
+            ? startDetectionWorker()
+            : false;
+        if (!started && ACTIVE_FLAGS.enableClassicDetector) {
+          startClassicDetection();
+        }
+      },
+      { once: true }
+    );
     showToast("Camera stream started");
   } catch (err) {
     showToast("Unable to access camera");
@@ -664,7 +1004,12 @@ async function startCamera() {
 }
 
 function checkTorchSupport() {
+  if (!torchBtn) return;
   if (!videoTrack) return;
+  if (isIOS()) {
+    torchBtn.hidden = true;
+    return;
+  }
   const capabilities = videoTrack.getCapabilities?.();
   if (capabilities?.torch) {
     torchBtn.hidden = false;
@@ -695,11 +1040,20 @@ function stopCamera() {
   cameraStream.getTracks().forEach((track) => track.stop());
   cameraStream = null;
   videoTrack = null;
+  imageCapture = null;
+  stopDetectionWorker();
+  stopClassicDetection();
+  if (videoResizeObserver) {
+    videoResizeObserver.disconnect();
+    videoResizeObserver = null;
+  }
 }
 
 function switchScreen(screen) {
   if (screen === "preview") {
     liveMode = false;
+    detectionWorker?.postMessage({ type: "toggle-processing", enabled: false });
+    clearAutoCaptureTimer();
     liveScreen.dataset.active = "false";
     liveScreen.hidden = true;
     previewScreen.dataset.active = "true";
@@ -711,6 +1065,10 @@ function switchScreen(screen) {
     updateFlowUI("preview");
   } else {
     liveMode = true;
+    detectionWorker?.postMessage({ type: "toggle-processing", enabled: true });
+    if (nextGenDetectionActive) {
+      scheduleNextVideoFrame();
+    }
     previewScreen.dataset.active = "false";
     previewScreen.hidden = true;
     liveScreen.dataset.active = "true";
@@ -912,7 +1270,28 @@ function warpPerspective(src, quad) {
   return dst;
 }
 
-function captureFrame() {
+async function captureFrame() {
+  if (imageCapture) {
+    try {
+      const photo = await imageCapture.takePhoto();
+      const bitmap = await createImageBitmap(photo);
+      const captureCanvas = document.createElement("canvas");
+      captureCanvas.width = bitmap.width;
+      captureCanvas.height = bitmap.height;
+      const ctx = captureCanvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+      const imageData = ctx.getImageData(0, 0, captureCanvas.width, captureCanvas.height);
+      return {
+        width: captureCanvas.width,
+        height: captureCanvas.height,
+        imageData,
+        canvas: captureCanvas
+      };
+    } catch (err) {
+      console.warn("ImageCapture failed, falling back to video frame", err);
+    }
+  }
   if (!videoEl.videoWidth || !videoEl.videoHeight) return null;
   const captureCanvas = document.createElement("canvas");
   captureCanvas.width = videoEl.videoWidth;
@@ -940,19 +1319,42 @@ function renderPreview() {
   filtered.delete();
 }
 
-function openPreview() {
-  captureData = captureFrame();
-  if (!captureData) {
+async function openPreview(auto = false) {
+  if (manualCaptureInFlight) return;
+  manualCaptureInFlight = true;
+  clearAutoCaptureTimer();
+  autoCaptureLastTrigger = performance.now();
+  try {
+    await ensureCvReady();
+    const captured = await captureFrame();
+    if (!captured) {
+      showToast("Unable to capture frame");
+      return;
+    }
+    captureData = captured;
+    const frozenQuad =
+      smoothedQuad ? cloneQuad(smoothedQuad) : currentQuad ? cloneQuad(currentQuad) : null;
+    const scaleX =
+      videoEl.videoWidth && captured.width
+        ? captured.width / videoEl.videoWidth
+        : 1;
+    const scaleY =
+      videoEl.videoHeight && captured.height
+        ? captured.height / videoEl.videoHeight
+        : 1;
+    currentQuad = frozenQuad
+      ? frozenQuad.map((pt) => ({ x: pt.x * scaleX, y: pt.y * scaleY }))
+      : getDefaultQuad(captured.width, captured.height);
+    renderPreview();
+    switchScreen("preview");
+    showToast(auto ? "Auto capture ready" : "Frame captured");
+    vibrate(HAPTIC_SHUTTER);
+  } catch (err) {
+    console.error(err);
     showToast("Unable to capture frame");
-    return;
+  } finally {
+    manualCaptureInFlight = false;
   }
-  const frozenQuad =
-    smoothedQuad ? cloneQuad(smoothedQuad) : currentQuad ? cloneQuad(currentQuad) : null;
-  currentQuad = frozenQuad ?? getDefaultQuad(captureData.width, captureData.height);
-  renderPreview();
-  switchScreen("preview");
-  showToast("Frame captured");
-  vibrate(HAPTIC_SHUTTER);
 }
 
 function startAdjustMode() {
@@ -1069,12 +1471,9 @@ adjustHandles.forEach((handle) => {
 
 function retake() {
   captureData = null;
-  smoothedQuad = null;
-  confidentFrames = 0;
-  lostFrames = 0;
   defaultQuad = null;
   defaultQuadSize = { width: 0, height: 0 };
-  lastConfident = false;
+  resetLiveDetection();
   switchScreen("live");
   showToast("Retake started");
 }
@@ -1089,10 +1488,10 @@ async function saveScan() {
         previewCanvas.toBlob((b) => {
           if (b) resolve(b);
           else reject(new Error("Unable to create blob"));
-        }, "image/png", 0.95);
+        }, "image/jpeg", 0.95);
       } else {
         try {
-          const dataUrl = previewCanvas.toDataURL("image/png");
+          const dataUrl = previewCanvas.toDataURL("image/jpeg", 0.95);
           const b = dataUrlToBlob(dataUrl);
           resolve(b);
         } catch (err) {
@@ -1139,7 +1538,10 @@ filterButtons.forEach((button) => {
 });
 updateFilterButtons();
 
-captureBtn?.addEventListener("click", openPreview);
+captureBtn?.addEventListener("click", () => {
+  if (manualCaptureInFlight) return;
+  void openPreview(false);
+});
 torchBtn?.addEventListener("click", toggleTorch);
 galleryBtn?.addEventListener("click", () => {
   if (!galleryInput) {
@@ -1288,12 +1690,14 @@ async function init() {
   showToast("Initializing scanner…", 2000);
   await ensureCvReady();
   await startCamera();
-  animationHandle = requestAnimationFrame(processFrame);
+  if (ACTIVE_FLAGS.enableClassicDetector) {
+    animationHandle = requestAnimationFrame(processFrame);
+  }
   showToast("Scanner ready");
 }
 
 function cleanup() {
-  if (animationHandle) cancelAnimationFrame(animationHandle);
+  stopClassicDetection();
   stopCamera();
 }
 

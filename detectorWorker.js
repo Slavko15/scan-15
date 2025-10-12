@@ -1,0 +1,534 @@
+const OPENCV_CDN = "https://docs.opencv.org/4.x/";
+const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/";
+
+const PROCESS_WIDTH = 640;
+const MIN_CONFIDENT_FRAMES = 3;
+const LOSS_THRESHOLD = 6;
+const QUAD_HISTORY_LIMIT = 6;
+const QUAD_RESET_MOVEMENT_PX = 120;
+const QUAD_RESET_AREA_RATIO = 0.45;
+const QUAD_STABILITY_WINDOW = 4;
+const QUAD_STABILITY_THRESHOLD = 22;
+const QUAD_MIN_AREA_RATIO = 0.05;
+const QUAD_MAX_RECT_DEVIATION = 24;
+const AUTO_CAPTURE_HOLD_MS = 650;
+const AUTO_CAPTURE_TIMEOUT_MS = 2200;
+
+let cvReady = false;
+let ortReady = false;
+let modelSession = null;
+let modelConfig = null;
+let detectCanvas = null;
+let detectCtx = null;
+let mlCanvas = null;
+let mlCtx = null;
+let videoSize = { width: 0, height: 0 };
+let useML = true;
+let workerBusy = false;
+let lastFrameTime = performance.now();
+let fpsWindow = [];
+let quadHistory = [];
+let smoothedQuad = null;
+let quadStabilityScore = Infinity;
+let confidentFrames = 0;
+let lostFrames = 0;
+let lastStableAt = 0;
+let autoCaptureArmed = false;
+let autoCaptureCooldown = 0;
+let processingEnabled = true;
+
+function now() {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function ensureCanvas(width, height) {
+  if (!detectCanvas) return;
+  if (detectCanvas.width !== width || detectCanvas.height !== height) {
+    detectCanvas.width = width;
+    detectCanvas.height = height;
+  }
+}
+
+function ensureMlCanvas(width, height) {
+  if (!mlCanvas) return;
+  if (mlCanvas.width !== width || mlCanvas.height !== height) {
+    mlCanvas.width = width;
+    mlCanvas.height = height;
+  }
+}
+
+function loadOpenCV() {
+  if (cvReady) return Promise.resolve();
+  if (self.Module && self.Module.onRuntimeInitialized) {
+    return new Promise((resolve) => {
+      const previous = self.Module.onRuntimeInitialized;
+      self.Module.onRuntimeInitialized = () => {
+        previous();
+        cvReady = true;
+        resolve();
+      };
+    });
+  }
+  return new Promise((resolve, reject) => {
+    self.Module = {
+      locateFile: (path) => (path.endsWith(".wasm") ? `${OPENCV_CDN}${path}` : path),
+      onRuntimeInitialized: () => {
+        cvReady = true;
+        resolve();
+      }
+    };
+    try {
+      importScripts(`${OPENCV_CDN}opencv.js`);
+      if (cvReady) resolve();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function loadOrt() {
+  if (ortReady) return Promise.resolve(self.ort);
+  return new Promise((resolve, reject) => {
+    try {
+      importScripts(`${ORT_CDN}ort.webgpu.min.js`);
+      if (self.ort) {
+        ortReady = true;
+        resolve(self.ort);
+      } else {
+        reject(new Error("ONNX Runtime not available"));
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function resolveShape(meta, fallback) {
+  const base = Array.isArray(fallback) ? [...fallback] : [];
+  if (!meta) return base;
+  const dims = meta.dimensions || meta.shape;
+  if (!Array.isArray(dims)) return base;
+  return dims.map((dim, idx) => {
+    if (typeof dim === "number" && Number.isFinite(dim) && dim > 0) return dim;
+    return base[idx] ?? 1;
+  });
+}
+
+function quadArea(quad) {
+  if (!quad) return 0;
+  let area = 0;
+  for (let i = 0; i < quad.length; i += 1) {
+    const current = quad[i];
+    const next = quad[(i + 1) % quad.length];
+    area += current.x * next.y - current.y * next.x;
+  }
+  return Math.abs(area / 2);
+}
+
+function quadRectangularDeviation(quad) {
+  if (!quad?.length) return Infinity;
+  const [tl, tr, br, bl] = quad;
+  const top = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+  const right = Math.hypot(br.x - tr.x, br.y - tr.y);
+  const bottom = Math.hypot(br.x - bl.x, br.y - bl.y);
+  const left = Math.hypot(bl.x - tl.x, bl.y - tl.y);
+  const verticalDiff = Math.abs(left - right);
+  const horizontalDiff = Math.abs(top - bottom);
+  return verticalDiff + horizontalDiff;
+}
+
+function orderClockwise(pts) {
+  const centroid = pts.reduce(
+    (acc, p) => ({ x: acc.x + p.x, y: acc.y + p.y }),
+    { x: 0, y: 0 }
+  );
+  centroid.x /= pts.length;
+  centroid.y /= pts.length;
+  return pts
+    .map((pt) => ({
+      point: pt,
+      angle: Math.atan2(pt.y - centroid.y, pt.x - centroid.x)
+    }))
+    .sort((a, b) => a.angle - b.angle)
+    .map((entry) => entry.point);
+}
+
+function mapDetectionToVideo(quad, scaleX, scaleY) {
+  return quad.map((pt) => ({ x: pt.x * scaleX, y: pt.y * scaleY }));
+}
+
+function cloneQuad(quad) {
+  return quad?.map((pt) => ({ x: pt.x, y: pt.y })) ?? null;
+}
+
+function quadMovement(a, b) {
+  if (!a || !b) return Infinity;
+  let movement = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    movement += Math.hypot(a[i].x - b[i].x, a[i].y - b[i].y);
+  }
+  return movement / a.length;
+}
+
+function resetQuadHistory() {
+  quadHistory = [];
+  smoothedQuad = null;
+  quadStabilityScore = Infinity;
+  confidentFrames = 0;
+  lostFrames = 0;
+  autoCaptureArmed = false;
+  lastStableAt = 0;
+}
+
+function updateQuadHistory(quad) {
+  quadHistory.push(quad);
+  if (quadHistory.length > QUAD_HISTORY_LIMIT) quadHistory.shift();
+  if (quadHistory.length < QUAD_STABILITY_WINDOW) {
+    return quadHistory[quadHistory.length - 1];
+  }
+  const recent = quadHistory.slice(-QUAD_STABILITY_WINDOW);
+  const averaged = recent[0].map((_, idx) => {
+    const sum = recent.reduce(
+      (acc, q) => ({
+        x: acc.x + q[idx].x,
+        y: acc.y + q[idx].y
+      }),
+      { x: 0, y: 0 }
+    );
+    return {
+      x: sum.x / recent.length,
+      y: sum.y / recent.length
+    };
+  });
+  let stability = 0;
+  for (let i = 1; i < recent.length; i += 1) {
+    stability += quadMovement(recent[i - 1], recent[i]);
+  }
+  quadStabilityScore = stability / Math.max(recent.length - 1, 1);
+  return averaged;
+}
+
+function detectEdges(srcMat, width, height) {
+  const gray = new cv.Mat();
+  const normalized = new cv.Mat();
+  const blurred = new cv.Mat();
+  const edges = new cv.Mat();
+  const hierarchy = new cv.Mat();
+  const contours = new cv.MatVector();
+  let mask = null;
+  let masked = null;
+
+  try {
+    cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY, 0);
+    cv.equalizeHist(gray, normalized);
+    cv.GaussianBlur(normalized, blurred, new cv.Size(5, 5), 1.2, 1.2, cv.BORDER_REPLICATE);
+    cv.Canny(blurred, edges, 40, 110, 3, false);
+    const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
+    cv.dilate(edges, edges, kernel);
+    cv.erode(edges, edges, kernel);
+    kernel.delete();
+
+    cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+
+    let bestScore = 0;
+    let bestQuad = null;
+
+    for (let i = 0; i < contours.size(); i += 1) {
+      const contour = contours.get(i);
+      const peri = cv.arcLength(contour, true);
+      const approx = new cv.Mat();
+      cv.approxPolyDP(contour, approx, 0.02 * peri, true);
+      if (approx.rows === 4) {
+        const pts = [];
+        for (let j = 0; j < 4; j += 1) {
+          const point = approx.intPtr(j);
+          pts.push({ x: point[0], y: point[1] });
+        }
+        const ordered = orderClockwise(pts);
+        const area = quadArea(ordered);
+        const areaRatio = area / (width * height);
+        if (areaRatio < QUAD_MIN_AREA_RATIO) {
+          approx.delete();
+          contour.delete();
+          continue;
+        }
+        const deviation = quadRectangularDeviation(ordered);
+        if (deviation > QUAD_MAX_RECT_DEVIATION) {
+          approx.delete();
+          contour.delete();
+          continue;
+        }
+        const shapeScore = 1 - deviation / QUAD_MAX_RECT_DEVIATION;
+        const score = area * shapeScore;
+        if (score > bestScore) {
+          bestScore = score;
+          bestQuad = ordered;
+        }
+      }
+      approx.delete();
+      contour.delete();
+    }
+    return bestQuad;
+  } finally {
+    gray.delete();
+    normalized.delete();
+    blurred.delete();
+    edges.delete();
+    hierarchy.delete();
+    contours.delete();
+    if (mask) mask.delete();
+    if (masked) masked.delete();
+  }
+}
+
+async function ensureModel(modelUrl, input, output) {
+  if (!useML || !modelUrl) return null;
+  try {
+    const ort = await loadOrt();
+    if (!modelSession) {
+      try {
+        modelSession = await ort.InferenceSession.create(modelUrl, {
+          executionProviders: ["webgpu", "wasm"],
+          graphOptimizationLevel: "all"
+        });
+      } catch (err) {
+        modelSession = await ort.InferenceSession.create(modelUrl, {
+          executionProviders: ["wasm"],
+          graphOptimizationLevel: "all"
+        });
+      }
+    }
+    const inputName = input?.name || modelSession.inputNames?.[0];
+    const outputName = output?.name || modelSession.outputNames?.[0];
+    const inputMeta = modelSession.inputMetadata?.[inputName];
+    const outputMeta = modelSession.outputMetadata?.[outputName];
+    const fallbackInput = input?.shape || [1, 3, 256, 256];
+    const resolvedInput = resolveShape(inputMeta, fallbackInput);
+    const fallbackOutput = output?.shape || [1, 1, resolvedInput[2] || 256, resolvedInput[3] || 256];
+    const resolvedOutput = resolveShape(outputMeta, fallbackOutput);
+    modelConfig = {
+      inputName,
+      inputShape: resolvedInput,
+      outputName,
+      outputShape: resolvedOutput,
+      threshold: output?.threshold ?? 0.4
+    };
+    return modelSession;
+  } catch (err) {
+    useML = false;
+    self.postMessage({ type: "ml-error", error: err.message });
+    return null;
+  }
+}
+
+async function runSegmentation(bitmap) {
+  if (!modelSession || !modelConfig) return null;
+  const ort = self.ort;
+  const inputName = modelConfig.inputName || modelSession.inputNames[0];
+  const outputName = modelConfig.outputName || modelSession.outputNames[0];
+  const shape = modelConfig.inputShape || [1, 3, 224, 224];
+  const height = shape[2] || 224;
+  const width = shape[3] || 224;
+  const channels = shape[1] || 3;
+
+  ensureMlCanvas(width, height);
+  mlCtx.drawImage(bitmap, 0, 0, width, height);
+  const imageData = mlCtx.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const inputTensor = new Float32Array(width * height * channels);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const idx = y * width + x;
+      const offset = idx * 4;
+      inputTensor[idx] = data[offset] / 255;
+      inputTensor[idx + width * height] = data[offset + 1] / 255;
+      inputTensor[idx + width * height * 2] = data[offset + 2] / 255;
+    }
+  }
+  const feeds = {};
+  feeds[inputName] = new ort.Tensor("float32", inputTensor, [1, 3, height, width]);
+  const results = await modelSession.run(feeds);
+  const output = results[outputName];
+  if (!output) return null;
+  const flat = output.data;
+  const maskFloat = cv.matFromArray(height, width, cv.CV_32FC1, flat);
+  const normalized = new cv.Mat();
+  cv.normalize(maskFloat, normalized, 0, 255, cv.NORM_MINMAX);
+  const mask8 = new cv.Mat();
+  normalized.convertTo(mask8, cv.CV_8U);
+  cv.threshold(mask8, mask8, modelConfig.threshold * 255, 255, cv.THRESH_BINARY);
+  const resized = new cv.Mat();
+  cv.resize(mask8, resized, new cv.Size(detectCanvas.width, detectCanvas.height), 0, 0, cv.INTER_LINEAR);
+  maskFloat.delete();
+  normalized.delete();
+  mask8.delete();
+  return resized;
+}
+
+function applySegmentationMask(src, mask) {
+  if (!mask) return null;
+  const maskRGBA = new cv.Mat();
+  cv.cvtColor(mask, maskRGBA, cv.COLOR_GRAY2RGBA);
+  const masked = new cv.Mat();
+  cv.bitwise_and(src, maskRGBA, masked);
+  maskRGBA.delete();
+  return masked;
+}
+
+async function detectDocument(bitmap, metadata) {
+  if (!cvReady) await loadOpenCV();
+  const ratio = videoSize.height / videoSize.width;
+  const targetHeight = Math.round(PROCESS_WIDTH * ratio);
+  ensureCanvas(PROCESS_WIDTH, targetHeight);
+  detectCtx.drawImage(bitmap, 0, 0, PROCESS_WIDTH, targetHeight);
+  const srcMat = cv.imread(detectCanvas);
+  let mask = null;
+  let masked = null;
+  try {
+    if (useML && modelSession) {
+      mask = await runSegmentation(bitmap);
+      if (mask) {
+        masked = applySegmentationMask(srcMat, mask);
+      }
+    }
+    const input = masked ?? srcMat;
+    const quad = detectEdges(input, input.cols, input.rows);
+    if (!quad) {
+      lostFrames += 1;
+      confidentFrames = 0;
+      if (lostFrames >= LOSS_THRESHOLD) {
+        resetQuadHistory();
+      }
+      return null;
+    }
+    const scaleX = videoSize.width / input.cols;
+    const scaleY = videoSize.height / input.rows;
+    const mapped = mapDetectionToVideo(quad, scaleX, scaleY);
+    const stabilized = updateQuadHistory(mapped);
+    smoothedQuad = cloneQuad(stabilized);
+    confidentFrames += 1;
+    lostFrames = 0;
+    return smoothedQuad;
+  } finally {
+    srcMat.delete();
+    if (mask) mask.delete();
+    if (masked) masked.delete();
+  }
+}
+
+function updateFps() {
+  const current = now();
+  const delta = current - lastFrameTime;
+  lastFrameTime = current;
+  const fps = 1000 / Math.max(delta, 1);
+  fpsWindow.push(fps);
+  if (fpsWindow.length > 30) fpsWindow.shift();
+  const average = fpsWindow.reduce((acc, value) => acc + value, 0) / fpsWindow.length;
+  return average;
+}
+
+function evaluateAutoCapture(confident) {
+  const timestamp = now();
+  if (confident) {
+    if (!autoCaptureArmed) {
+      autoCaptureArmed = true;
+      lastStableAt = timestamp;
+    }
+    if (timestamp - lastStableAt >= AUTO_CAPTURE_HOLD_MS && timestamp > autoCaptureCooldown) {
+      autoCaptureCooldown = timestamp + AUTO_CAPTURE_TIMEOUT_MS;
+      return true;
+    }
+  } else {
+    autoCaptureArmed = false;
+    lastStableAt = 0;
+  }
+  return false;
+}
+
+async function handleFrameMessage(data) {
+  const { bitmap, metadata } = data;
+  if (workerBusy) {
+    bitmap.close?.();
+    return;
+  }
+  if (!processingEnabled) {
+    bitmap.close?.();
+    self.postMessage({ type: "idle" });
+    return;
+  }
+  workerBusy = true;
+  try {
+    const quad = await detectDocument(bitmap, metadata);
+    const fps = updateFps();
+    const confident = Boolean(
+      quad &&
+        confidentFrames >= MIN_CONFIDENT_FRAMES &&
+        Number.isFinite(quadStabilityScore) &&
+        quadStabilityScore <= QUAD_STABILITY_THRESHOLD
+    );
+    const autoCapture = evaluateAutoCapture(confident);
+    self.postMessage({
+      type: "result",
+      quad,
+      fps,
+      confident,
+      stability: quadStabilityScore,
+      lostFrames,
+      autoCapture
+    });
+  } catch (err) {
+    self.postMessage({ type: "error", message: err.message });
+  } finally {
+    bitmap.close?.();
+    workerBusy = false;
+  }
+}
+
+self.onmessage = async (event) => {
+  const { data } = event;
+  if (!data) return;
+  const { type } = data;
+  switch (type) {
+    case "init": {
+      videoSize = data.videoSize || videoSize;
+      useML = Boolean(data.enableML);
+      processingEnabled = true;
+      detectCanvas = data.canvas;
+      detectCtx = detectCanvas?.getContext("2d");
+      mlCanvas = new OffscreenCanvas(1, 1);
+      mlCtx = mlCanvas.getContext("2d");
+      await loadOpenCV();
+      if (useML && data.model) {
+        await ensureModel(data.model.url, data.model.input, data.model.output);
+      }
+      self.postMessage({ type: "ready", ml: Boolean(modelSession) });
+      break;
+    }
+    case "frame": {
+      if (!cvReady) await loadOpenCV();
+      await handleFrameMessage(data);
+      break;
+    }
+    case "toggle-processing": {
+      processingEnabled = Boolean(data.enabled);
+      break;
+    }
+    case "reset": {
+      resetQuadHistory();
+      break;
+    }
+    case "update-model": {
+      if (data.modelUrl) {
+        modelSession = null;
+        await ensureModel(data.modelUrl, data.input, data.output);
+      }
+      break;
+    }
+    case "update-video-size": {
+      videoSize = data.videoSize || videoSize;
+      break;
+    }
+    default:
+      break;
+  }
+};
