@@ -38,6 +38,11 @@ const adjustCtx = adjustCanvas.getContext("2d");
 const adjustHandleContainer = document.getElementById("adjustHandles");
 const adjustHandles = document.querySelectorAll("#adjustHandles .handle");
 const filterButtons = document.querySelectorAll("#filterBar [data-filter]");
+const scannerApp = document.querySelector(".scanner-app");
+const appSubtitle = document.getElementById("appSubtitle");
+const flowTipText = document.getElementById("flowTipText");
+const controlHint = document.getElementById("controlHint");
+const stepIndicators = document.querySelectorAll("[data-flow-step]");
 const FILTER_MODES = {
   BLACK_WHITE: "blackWhite",
   GRAYSCALE: "grayscale",
@@ -114,6 +119,50 @@ toastEl?.addEventListener("click", () => {
     toastTimeoutId = null;
   }
 });
+
+function updateStepIndicators(screen) {
+  stepIndicators.forEach((step) => {
+    const active = step.dataset.flowStep === screen;
+    if (active) {
+      step.setAttribute("aria-current", "step");
+      step.dataset.active = "true";
+    } else {
+      step.removeAttribute("aria-current");
+      step.dataset.active = "false";
+    }
+  });
+}
+
+function updateFlowUI(screen) {
+  if (scannerApp) {
+    scannerApp.dataset.screen = screen;
+  }
+  if (appSubtitle) {
+    appSubtitle.textContent =
+      screen === "preview"
+        ? adjustActive
+          ? "Fine-tune the edges"
+          : "Review enhancements before saving"
+        : "Align your document within the guide";
+  }
+  if (flowTipText) {
+    flowTipText.textContent =
+      screen === "preview"
+        ? adjustActive
+          ? "Drag the corner handles to refine the crop."
+          : "Try different filters or adjust the corners if needed."
+        : "Hold steady and keep all four edges inside the highlight.";
+  }
+  if (controlHint) {
+    controlHint.textContent =
+      screen === "preview"
+        ? adjustActive
+          ? "Drag to adjust, then tap Done or Save."
+          : "Retake, adjust, or save your scan below."
+        : "Tap the shutter or import from your gallery.";
+  }
+  updateStepIndicators(screen);
+}
 
 function setDropZoneActive(active) {
   if (!dropZone) return;
@@ -557,6 +606,7 @@ function switchScreen(screen) {
     if (previewControls) previewControls.hidden = false;
     overlayCtx.setTransform(1, 0, 0, 1, 0, 0);
     overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    updateFlowUI("preview");
   } else {
     liveMode = true;
     previewScreen.dataset.active = "false";
@@ -572,6 +622,7 @@ function switchScreen(screen) {
     adjustHandleContainer.dataset.interactive = "false";
     adjustActive = false;
     pointerState = null;
+    updateFlowUI("live");
   }
 }
 
@@ -812,6 +863,7 @@ function startAdjustMode() {
   adjustBtn.textContent = "Done";
   drawAdjustView();
   showToast("Adjust corners enabled");
+  updateFlowUI("preview");
 }
 
 function stopAdjustMode() {
@@ -823,6 +875,7 @@ function stopAdjustMode() {
   adjustBtn.textContent = "Adjust corners";
   pointerState = null;
   showToast("Adjust corners disabled");
+  updateFlowUI("preview");
 }
 
 function drawAdjustView() {
@@ -1040,6 +1093,8 @@ window.addEventListener("dragleave", (event) => {
     setDropZoneActive(false);
   }
 });
+
+updateFlowUI("live");
 
 function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {
