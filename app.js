@@ -59,14 +59,11 @@ const captureBtn = document.getElementById("captureBtn");
 const torchBtn = document.getElementById("torchBtn");
 const galleryBtn = document.getElementById("galleryBtn");
 const galleryInput = document.getElementById("galleryInput");
-const closeBtn = document.getElementById("closeBtn");
 const toastEl = document.getElementById("toast");
 const stageEl = document.querySelector(".stage");
 const dropZone = document.getElementById("uploadDropZone");
 const autoCaptureBtn = document.getElementById("autoCaptureBtn");
-const deleteBtn = document.getElementById("deleteBtn");
 const arrangeBtn = document.getElementById("arrangeBtn");
-const addPageBtn = document.getElementById("addPageBtn");
 if (torchBtn) {
   torchBtn.hidden = true;
   torchBtn.dataset.active = "false";
@@ -194,18 +191,32 @@ function updateFlowUI(screen) {
   }
   if (saveBtn) {
     if (screen === "preview") {
+      saveBtn.hidden = false;
       saveBtn.disabled = adjustActive;
     } else {
+      saveBtn.hidden = true;
       saveBtn.disabled = true;
     }
+  }
+  if (captureBtn) {
+    captureBtn.hidden = screen === "preview";
+  }
+  if (retakeBtn) {
+    retakeBtn.hidden = screen !== "preview";
+  }
+  if (adjustBtn) {
+    adjustBtn.hidden = screen !== "preview";
+  }
+  if (arrangeBtn) {
+    arrangeBtn.hidden = screen !== "preview";
   }
   if (controlHint) {
     controlHint.textContent =
       screen === "preview"
         ? adjustActive
           ? "Drag to adjust, then tap Done."
-          : "Review or add another page."
-        : "Capture, import, or toggle auto to continue.";
+          : "Review your scan or retake."
+        : "Capture or import a document to continue.";
   }
 }
 
@@ -1095,7 +1106,7 @@ function switchScreen(screen) {
     liveScreen.hidden = false;
     if (previewControls) previewControls.hidden = true;
     if (liveControls) liveControls.hidden = false;
-    adjustBtn.textContent = "Adjust corners";
+    adjustBtn.textContent = "Edit";
     adjustCanvas.dataset.active = "false";
     adjustCanvas.setAttribute("aria-hidden", "true");
     adjustHandleContainer.setAttribute("aria-hidden", "true");
@@ -1572,12 +1583,8 @@ galleryBtn?.addEventListener("click", () => {
   galleryInput.click();
 });
 retakeBtn?.addEventListener("click", () => retake());
-deleteBtn?.addEventListener("click", () => retake("Scan deleted"));
 arrangeBtn?.addEventListener("click", () => {
   showToast("Arrange pages coming soon");
-});
-addPageBtn?.addEventListener("click", () => {
-  showToast("Add page coming soon");
 });
 autoCaptureBtn?.addEventListener("click", toggleAutoCapture);
 adjustBtn?.addEventListener("click", () => {
@@ -1585,10 +1592,6 @@ adjustBtn?.addEventListener("click", () => {
   else stopAdjustMode();
 });
 saveBtn?.addEventListener("click", saveScan);
-closeBtn?.addEventListener("click", () => {
-  stopCamera();
-  showToast("Scanner closed");
-});
 
 galleryInput?.addEventListener("change", async (event) => {
   const files = event.target.files;
