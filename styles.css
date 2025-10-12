@@ -1,12 +1,15 @@
 :root {
   font-family: "Inter", "Segoe UI", sans-serif;
   color-scheme: dark;
-  --bg: #050608;
-  --surface: rgba(12, 14, 19, 0.82);
+  --bg: radial-gradient(circle at top, #10131a, #050608 55%);
+  --surface: rgba(16, 18, 25, 0.85);
+  --surface-muted: rgba(14, 16, 22, 0.65);
+  --accent: #2ecc71;
+  --accent-muted: rgba(46, 204, 113, 0.28);
   --overlay-search: rgba(255, 220, 64, 0.85);
   --overlay-ready: rgba(46, 204, 113, 0.95);
   --text: rgba(255, 255, 255, 0.96);
-  --text-muted: rgba(255, 255, 255, 0.7);
+  --text-muted: rgba(255, 255, 255, 0.72);
   --handle-size: clamp(18px, 4vw, 26px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
@@ -30,6 +33,7 @@ button {
   background: none;
   color: inherit;
   touch-action: manipulation;
+  cursor: pointer;
 }
 
 .scanner-app {
@@ -37,11 +41,12 @@ button {
   display: flex;
   flex-direction: column;
   background: linear-gradient(180deg, rgba(11, 14, 18, 0.92), rgba(7, 8, 11, 0.98));
+  gap: 8px;
 }
 
 .app-bar {
   height: 56px;
-  padding: 0 16px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -51,14 +56,31 @@ button {
   -webkit-backdrop-filter: blur(16px);
 }
 
+.app-bar-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
 .app-title {
-  font-size: 1.125rem;
+  font-size: 1.1rem;
   margin: 0;
   font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.app-subtitle {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .app-bar-spacer {
-  width: 32px;
+  width: 44px;
 }
 
 .icon-btn {
@@ -93,9 +115,11 @@ button {
 .stage {
   position: relative;
   flex: 1;
-  display: grid;
-  grid-template-rows: 1fr;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   overflow: hidden;
+  padding: 0 0 16px;
 }
 
 .live-screen,
@@ -104,6 +128,7 @@ button {
   display: none;
   padding: 16px;
   padding-bottom: 24px;
+  flex: 1;
 }
 
 .live-screen[data-active="true"],
@@ -128,6 +153,78 @@ button {
   padding: 12px;
 }
 
+.flow-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.flow-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.flow-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  transition: background 0.25s ease, color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.flow-step__number {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.flow-step[data-active="true"],
+.scanner-app[data-screen="preview"] .flow-step[data-flow-step="preview"],
+.scanner-app[data-screen="live"] .flow-step[data-flow-step="live"] {
+  background: rgba(46, 204, 113, 0.26);
+  color: #041007;
+  box-shadow: 0 12px 26px rgba(46, 204, 113, 0.3);
+  transform: translateY(-1px);
+}
+
+.flow-step[data-active="true"] .flow-step__number,
+.scanner-app[data-screen="preview"] .flow-step[data-flow-step="preview"] .flow-step__number,
+.scanner-app[data-screen="live"] .flow-step[data-flow-step="live"] .flow-step__number {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.flow-tip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(46, 204, 113, 0.2), rgba(67, 198, 172, 0.14));
+  color: var(--text);
+  font-size: 0.9rem;
+  letter-spacing: 0.01em;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+}
+
+.flow-tip__icon {
+  font-size: 1.1rem;
+}
+
 .filter-bar {
   margin-top: 18px;
   display: flex;
@@ -145,12 +242,13 @@ button {
   color: var(--text);
   font-weight: 600;
   letter-spacing: 0.01em;
-  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
 .filter-btn:hover,
 .filter-btn:active {
   background: rgba(255, 255, 255, 0.22);
+  transform: translateY(-1px);
 }
 
 .filter-btn[data-active="true"],
@@ -246,18 +344,46 @@ button {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
-  background: rgba(0, 0, 0, 0.55);
-  padding: 10px 16px;
+  background: rgba(0, 0, 0, 0.6);
+  padding: 10px 18px;
   border-radius: 999px;
-  font-size: 0.95rem;
+  font-size: 0.93rem;
   color: var(--text-muted);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--overlay-search);
+  box-shadow: 0 0 0 4px rgba(255, 220, 64, 0.16);
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.25);
+  }
 }
 
 .controls {
-  padding: 16px;
-  padding-bottom: calc(16px + var(--safe-bottom));
+  padding: 16px 20px;
+  padding-bottom: calc(18px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: linear-gradient(180deg, rgba(6, 7, 10, 0.92), rgba(6, 8, 10, 0.98));
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 -18px 36px rgba(0, 0, 0, 0.45);
 }
 
 .controls-row {
@@ -269,6 +395,13 @@ button {
 
 .controls-row[data-screen="preview"] {
   justify-content: space-between;
+}
+
+.control-hint {
+  margin: 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.85rem;
 }
 
 .action-btn {
@@ -292,6 +425,8 @@ button {
   border: 6px solid rgba(255, 255, 255, 0.35);
   background: rgba(255, 255, 255, 0.05);
   position: relative;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .capture-btn::after {
@@ -301,6 +436,11 @@ button {
   border-radius: 999px;
   background: #fff;
   opacity: 0.9;
+}
+
+.capture-btn:active {
+  transform: scale(0.96);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 .toast {
@@ -325,7 +465,7 @@ button {
 .upload-dropzone {
   position: absolute;
   inset: 12px 16px 120px 16px;
-  border: 2px dashed rgba(255, 255, 255, 0.35);
+  border: 2px dashed rgba(46, 204, 113, 0.4);
   border-radius: 28px;
   background: rgba(8, 9, 12, 0.86);
   color: var(--text);
@@ -369,5 +509,15 @@ button {
 
   .stage {
     min-height: 540px;
+  }
+
+  .flow-meta {
+    padding-inline: 32px;
+  }
+
+  .live-screen,
+  .preview-screen {
+    padding: 24px;
+    padding-bottom: 32px;
   }
 }
