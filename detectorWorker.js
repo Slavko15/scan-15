@@ -125,6 +125,11 @@ function quadArea(quad) {
   return Math.abs(area / 2);
 }
 
+function quadAreaRatio(quad) {
+  const frameArea = Math.max(videoSize.width * videoSize.height, 1);
+  return quadArea(quad) / frameArea;
+}
+
 function quadRectangularDeviation(quad) {
   if (!quad?.length) return Infinity;
   const [tl, tr, br, bl] = quad;
@@ -178,6 +183,28 @@ function resetQuadHistory() {
   lostFrames = 0;
   autoCaptureArmed = false;
   lastStableAt = 0;
+}
+
+function shouldResetQuadHistory(nextQuad) {
+  if (!nextQuad || nextQuad.length !== 4) return false;
+  const lastQuad = quadHistory.length ? quadHistory[quadHistory.length - 1] : null;
+  const referenceQuad = smoothedQuad || lastQuad;
+  if (!referenceQuad) return false;
+
+  const movement = quadMovement(referenceQuad, nextQuad);
+  if (Number.isFinite(movement) && movement >= QUAD_RESET_MOVEMENT_PX) {
+    return true;
+  }
+
+  const previousRatio = quadAreaRatio(referenceQuad);
+  const nextRatio = quadAreaRatio(nextQuad);
+  if (!Number.isFinite(previousRatio) || !Number.isFinite(nextRatio)) {
+    return false;
+  }
+  const ratioDelta = Math.abs(nextRatio - previousRatio);
+  const ratioBase = Math.max(previousRatio, nextRatio, 1e-3);
+  const relativeDelta = ratioDelta / ratioBase;
+  return relativeDelta >= QUAD_RESET_AREA_RATIO;
 }
 
 function updateQuadHistory(quad) {
@@ -408,6 +435,9 @@ async function detectDocument(bitmap, metadata) {
     const scaleX = videoSize.width / input.cols;
     const scaleY = videoSize.height / input.rows;
     const mapped = mapDetectionToVideo(quad, scaleX, scaleY);
+    if (shouldResetQuadHistory(mapped)) {
+      resetQuadHistory();
+    }
     const stabilized = updateQuadHistory(mapped);
     smoothedQuad = cloneQuad(stabilized);
     confidentFrames += 1;
