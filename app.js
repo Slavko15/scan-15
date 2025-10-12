@@ -6,6 +6,11 @@ const LOSS_THRESHOLD = 6;
 const LOW_FPS_THRESHOLD = 18;
 const HAPTIC_LIGHT = 12;
 const HAPTIC_SHUTTER = 35;
+const QUAD_HISTORY_LIMIT = 6;
+const QUAD_RESET_MOVEMENT_PX = 120;
+const QUAD_RESET_AREA_RATIO = 0.45;
+const QUAD_STABILITY_WINDOW = 4;
+const QUAD_STABILITY_THRESHOLD = 22;
 
 const videoEl = document.getElementById("camera");
 const overlayCanvas = document.getElementById("cameraOverlay");
@@ -85,6 +90,8 @@ let dropDepth = 0;
 let cvLoadPromise = null;
 let toastTimeoutId = null;
 let currentFilterMode = FILTER_MODES.BLACK_WHITE;
+let quadHistory = [];
+let quadStabilityScore = Infinity;
 
 const processCanvas = document.createElement("canvas");
 const processCtx = processCanvas.getContext("2d", { willReadFrequently: true });
@@ -292,20 +299,78 @@ function getDefaultQuad(width, height) {
   ];
 }
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function smoothQuad(prev, next, factor = 0.65) {
-  if (!prev) return next;
-  return next.map((pt, idx) => ({
-    x: lerp(prev[idx].x, pt.x, factor),
-    y: lerp(prev[idx].y, pt.y, factor)
-  }));
-}
-
 function cloneQuad(quad) {
   return quad?.map((pt) => ({ x: pt.x, y: pt.y })) ?? null;
+}
+
+function averageQuad(quads) {
+  if (!quads?.length) return null;
+  const points = quads[0]?.length ?? 0;
+  if (!points) return null;
+  const sums = Array.from({ length: points }, () => ({ x: 0, y: 0 }));
+  quads.forEach((quad) => {
+    quad.forEach((pt, idx) => {
+      sums[idx].x += pt.x;
+      sums[idx].y += pt.y;
+    });
+  });
+  return sums.map(({ x, y }) => ({ x: x / quads.length, y: y / quads.length }));
+}
+
+function quadAverageDistance(a, b) {
+  if (!a || !b || a.length !== b.length) return Infinity;
+  let total = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    total += Math.hypot(a[i].x - b[i].x, a[i].y - b[i].y);
+  }
+  return total / a.length;
+}
+
+function resetQuadHistory() {
+  quadHistory = [];
+  quadStabilityScore = Infinity;
+}
+
+function updateQuadHistory(newQuad) {
+  if (!newQuad) return null;
+  const quadCopy = cloneQuad(newQuad);
+  if (!quadCopy) return null;
+  if (!quadHistory.length) {
+    quadHistory.push(quadCopy);
+    quadStabilityScore = Infinity;
+    return averageQuad(quadHistory);
+  }
+
+  const last = quadHistory[quadHistory.length - 1];
+  const movement = quadAverageDistance(last, quadCopy);
+  const lastArea = quadArea(last);
+  const nextArea = quadArea(quadCopy);
+  const areaDelta = Math.abs(nextArea - lastArea) / Math.max(lastArea, nextArea, 1);
+
+  if (movement > QUAD_RESET_MOVEMENT_PX || areaDelta > QUAD_RESET_AREA_RATIO) {
+    quadHistory = [quadCopy];
+    quadStabilityScore = Infinity;
+    return averageQuad(quadHistory);
+  }
+
+  quadHistory.push(quadCopy);
+  if (quadHistory.length > QUAD_HISTORY_LIMIT) {
+    quadHistory.shift();
+  }
+
+  if (quadHistory.length < 2) {
+    quadStabilityScore = Infinity;
+  } else {
+    const deltas = [];
+    for (let i = 1; i < quadHistory.length; i += 1) {
+      deltas.push(quadAverageDistance(quadHistory[i - 1], quadHistory[i]));
+    }
+    const window = deltas.slice(-QUAD_STABILITY_WINDOW);
+    quadStabilityScore =
+      window.reduce((acc, value) => acc + value, 0) / window.length;
+  }
+
+  return averageQuad(quadHistory);
 }
 
 function quadArea(quad) {
@@ -390,9 +455,11 @@ function drawGuide(quad, confident, displayRect) {
   guideHandleContainer.dataset.interactive = "false";
 }
 
-function updateStatus(confident, lowFps = false) {
+function updateStatus(confident, lowFps = false, calibrating = false) {
   if (confident) {
     statusLabel.textContent = "Document detected";
+  } else if (calibrating) {
+    statusLabel.textContent = "Calibrating detection…";
   } else if (lowFps) {
     statusLabel.textContent = "Stabilizing camera…";
   } else {
@@ -517,7 +584,8 @@ function processFrame() {
       const scaleX = videoEl.videoWidth / targetWidth;
       const scaleY = videoEl.videoHeight / targetHeight;
       quad = mapDetectionToVideo(quad, scaleX, scaleY);
-      smoothedQuad = smoothQuad(smoothedQuad ?? quad, quad, 0.6);
+      const stabilized = updateQuadHistory(quad);
+      smoothedQuad = stabilized ?? cloneQuad(quad);
       confidentFrames += 1;
       lostFrames = 0;
     } else {
@@ -525,11 +593,21 @@ function processFrame() {
       confidentFrames = 0;
       if (lostFrames >= LOSS_THRESHOLD) {
         smoothedQuad = null;
+        resetQuadHistory();
       }
     }
   }
 
-  const confident = smoothedQuad && confidentFrames >= MIN_CONFIDENT_FRAMES;
+  const stable =
+    Number.isFinite(quadStabilityScore) &&
+    quadStabilityScore <= QUAD_STABILITY_THRESHOLD;
+  const confident =
+    Boolean(smoothedQuad && confidentFrames >= MIN_CONFIDENT_FRAMES && stable);
+  const calibrating = Boolean(
+    smoothedQuad &&
+      !confident &&
+      (confidentFrames > 0 || Number.isFinite(quadStabilityScore))
+  );
   if (confident && !lastConfident) {
     vibrate(HAPTIC_LIGHT);
   }
@@ -537,7 +615,7 @@ function processFrame() {
 
   currentQuad = smoothedQuad ? cloneQuad(smoothedQuad) : cloneQuad(defaultQuad);
   drawGuide(currentQuad, confident, displayRect);
-  updateStatus(confident, lowFps);
+  updateStatus(confident, lowFps, calibrating);
 }
 
 async function startCamera() {
