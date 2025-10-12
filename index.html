@@ -15,7 +15,6 @@
             <span id="statusLabel">Looking for document…</span>
           </div>
         </div>
-        <button class="top-bar__action top-bar__action--primary" id="saveBtn" type="button" disabled hidden>Upload</button>
       </header>
       <main class="stage" role="main">
         <section class="live-screen" id="liveScreen" aria-label="Live camera" data-active="true">
@@ -41,11 +40,23 @@
               <button class="handle" data-index="3" aria-label="Adjust bottom left corner"></button>
             </div>
           </div>
-          <div class="filter-bar" id="filterBar" role="group" aria-label="Scan filters">
-            <button class="filter-btn" type="button" data-filter="blackWhite" aria-pressed="true">B&amp;W</button>
-            <button class="filter-btn" type="button" data-filter="grayscale" aria-pressed="false">Grayscale</button>
-            <button class="filter-btn" type="button" data-filter="color" aria-pressed="false">Color</button>
-            <button class="filter-btn" type="button" data-filter="photo" aria-pressed="false">Photo</button>
+          <div
+            class="filter-bar"
+            id="filterBar"
+            role="group"
+            aria-label="Scan filters"
+            aria-hidden="true"
+            data-open="false"
+          >
+            <button class="filter-btn" type="button" data-filter="blackWhite" aria-pressed="true" data-active="true">
+              <span class="filter-title">Scan</span>
+            </button>
+            <button class="filter-btn" type="button" data-filter="grayscale" aria-pressed="false" data-active="false">
+              <span class="filter-title">Grayscale</span>
+            </button>
+            <button class="filter-btn" type="button" data-filter="color" aria-pressed="false" data-active="false">
+              <span class="filter-title">Color</span>
+            </button>
           </div>
         </section>
         <div id="uploadDropZone" class="upload-dropzone" aria-hidden="true">
@@ -56,16 +67,40 @@
         </div>
       </main>
       <footer class="controls">
-        <div class="controls-row" data-screen="live">
-          <button class="pill-btn" id="galleryBtn" type="button">Library</button>
-          <button class="capture-btn" id="captureBtn" type="button" aria-label="Capture scan"></button>
-          <button class="pill-btn" id="autoCaptureBtn" type="button" data-active="true" aria-pressed="true">Auto</button>
+        <div class="controls-row controls-row--live" data-screen="live">
+          <button class="control-pill" id="galleryBtn" type="button">
+            <span class="pill-icon" aria-hidden="true">📁</span>
+            <span class="pill-label">Import</span>
+          </button>
+          <button class="capture-btn" id="captureBtn" type="button" aria-label="Capture scan">
+            <span class="capture-ring" aria-hidden="true"></span>
+          </button>
+          <button class="control-pill" id="torchBtn" type="button" aria-pressed="false" data-active="false">
+            <span class="pill-icon" aria-hidden="true">⚡</span>
+            <span class="pill-label">Flash</span>
+          </button>
         </div>
-        <div class="controls-row" data-screen="preview" hidden>
-          <div class="preview-actions" role="group" aria-label="Scan actions">
-            <button class="mini-action-btn" id="retakeBtn" type="button">Retake</button>
-            <button class="mini-action-btn" id="adjustBtn" type="button">Select filter</button>
-            <button class="mini-action-btn" id="arrangeBtn" type="button">Arrange</button>
+        <div class="controls-row controls-row--preview" data-screen="preview" hidden>
+          <button class="primary-action-btn" id="saveBtn" type="button" disabled hidden>
+            <span class="action-icon" aria-hidden="true">⬆️</span>
+            <span class="action-label">
+              <span class="action-title">Upload scan</span>
+              <span class="action-subtitle">Save the enhanced image</span>
+            </span>
+          </button>
+          <div class="secondary-actions" role="group" aria-label="Scan tools">
+            <button class="secondary-action-btn" id="adjustBtn" type="button">
+              <span class="action-icon" aria-hidden="true">✏️</span>
+              <span class="action-label">Edit area</span>
+            </button>
+            <button class="secondary-action-btn" id="filterToggleBtn" type="button" aria-expanded="false">
+              <span class="action-icon" aria-hidden="true">🎚️</span>
+              <span class="action-label">Filter: <span data-filter-summary>Scan</span></span>
+            </button>
+            <button class="secondary-action-btn secondary-action-btn--ghost" id="retakeBtn" type="button">
+              <span class="action-icon" aria-hidden="true">🔁</span>
+              <span class="action-label">Retrace</span>
+            </button>
           </div>
         </div>
       </footer>
