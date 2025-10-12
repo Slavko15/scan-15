@@ -11,6 +11,10 @@ const QUAD_RESET_MOVEMENT_PX = 120;
 const QUAD_RESET_AREA_RATIO = 0.45;
 const QUAD_STABILITY_WINDOW = 4;
 const QUAD_STABILITY_THRESHOLD = 22;
+const CANNY_LOW_THRESHOLD = 40;
+const CANNY_HIGH_THRESHOLD = 110;
+const QUAD_MIN_AREA_RATIO = 0.05;
+const QUAD_MAX_RECT_DEVIATION = 24;
 
 const videoEl = document.getElementById("camera");
 const overlayCanvas = document.getElementById("cameraOverlay");
@@ -395,8 +399,8 @@ function angleBetween(p0, p1, p2) {
   return Math.acos(Math.min(Math.max(cos, -1), 1));
 }
 
-function isQuadRectangular(quad) {
-  if (!quad || quad.length !== 4) return false;
+function quadRectangularDeviation(quad) {
+  if (!quad || quad.length !== 4) return Infinity;
   const angles = [
     angleBetween(quad[3], quad[0], quad[1]),
     angleBetween(quad[0], quad[1], quad[2]),
@@ -404,8 +408,11 @@ function isQuadRectangular(quad) {
     angleBetween(quad[2], quad[3], quad[0])
   ];
   const deg = angles.map((a) => (a * 180) / Math.PI);
-  const deviation = deg.reduce((acc, val) => acc + Math.abs(90 - val), 0) / deg.length;
-  return deviation < 18;
+  return deg.reduce((acc, val) => acc + Math.abs(90 - val), 0) / deg.length;
+}
+
+function isQuadRectangular(quad) {
+  return quadRectangularDeviation(quad) < QUAD_MAX_RECT_DEVIATION;
 }
 
 function orderClockwise(points) {
@@ -473,17 +480,30 @@ function mapDetectionToVideo(quad, scaleX, scaleY) {
 
 function detectDocument(srcMat, width, height) {
   const gray = new cv.Mat();
+  const normalized = new cv.Mat();
   const blurred = new cv.Mat();
   const edges = new cv.Mat();
   const hierarchy = new cv.Mat();
   const contours = new cv.MatVector();
 
   cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY, 0);
-  cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 1.2, 1.2, cv.BORDER_REPLICATE);
-  cv.Canny(blurred, edges, 60, 120, 3, false);
+  cv.equalizeHist(gray, normalized);
+  cv.GaussianBlur(
+    normalized,
+    blurred,
+    new cv.Size(5, 5),
+    1.2,
+    1.2,
+    cv.BORDER_REPLICATE
+  );
+  cv.Canny(blurred, edges, CANNY_LOW_THRESHOLD, CANNY_HIGH_THRESHOLD, 3, false);
+  const kernel = cv.Mat.ones(3, 3, cv.CV_8U);
+  cv.dilate(edges, edges, kernel);
+  cv.erode(edges, edges, kernel);
+  kernel.delete();
   cv.findContours(edges, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
-  let bestArea = 0;
+  let bestScore = 0;
   let bestQuad = null;
 
   for (let i = 0; i < contours.size(); i += 1) {
@@ -500,18 +520,21 @@ function detectDocument(srcMat, width, height) {
       const ordered = orderClockwise(pts);
       const area = quadArea(ordered);
       const areaRatio = area / (width * height);
-      if (areaRatio < 0.08) {
+      if (areaRatio < QUAD_MIN_AREA_RATIO) {
         approx.delete();
         contour.delete();
         continue;
       }
-      if (!isQuadRectangular(ordered)) {
+      const deviation = quadRectangularDeviation(ordered);
+      if (deviation > QUAD_MAX_RECT_DEVIATION) {
         approx.delete();
         contour.delete();
         continue;
       }
-      if (area > bestArea) {
-        bestArea = area;
+      const shapeScore = 1 - deviation / QUAD_MAX_RECT_DEVIATION;
+      const score = area * shapeScore;
+      if (score > bestScore) {
+        bestScore = score;
         bestQuad = ordered;
       }
     }
@@ -520,6 +543,7 @@ function detectDocument(srcMat, width, height) {
   }
 
   gray.delete();
+  normalized.delete();
   blurred.delete();
   edges.delete();
   hierarchy.delete();
