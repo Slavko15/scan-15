@@ -322,7 +322,7 @@ async function ensureModel(modelUrl, input, output) {
 }
 
 async function runSegmentation(bitmap) {
-  if (!modelSession || !modelConfig) return null;
+  if (!modelSession || !modelConfig || !mlCtx) return null;
   const ort = self.ort;
   const inputName = modelConfig.inputName || modelSession.inputNames[0];
   const outputName = modelConfig.outputName || modelSession.outputNames[0];
@@ -332,6 +332,7 @@ async function runSegmentation(bitmap) {
   const channels = shape[1] || 3;
 
   ensureMlCanvas(width, height);
+  if (!mlCanvas || !mlCtx) return null;
   mlCtx.drawImage(bitmap, 0, 0, width, height);
   const imageData = mlCtx.getImageData(0, 0, width, height);
   const data = imageData.data;
@@ -377,6 +378,9 @@ function applySegmentationMask(src, mask) {
 
 async function detectDocument(bitmap, metadata) {
   if (!cvReady) await loadOpenCV();
+  if (!detectCtx) {
+    throw new Error("Detection canvas not initialized");
+  }
   const ratio = videoSize.height / videoSize.width;
   const targetHeight = Math.round(PROCESS_WIDTH * ratio);
   ensureCanvas(PROCESS_WIDTH, targetHeight);
@@ -495,8 +499,28 @@ self.onmessage = async (event) => {
       processingEnabled = true;
       detectCanvas = data.canvas;
       detectCtx = detectCanvas?.getContext("2d");
-      mlCanvas = new OffscreenCanvas(1, 1);
-      mlCtx = mlCanvas.getContext("2d");
+      if (!detectCtx) {
+        self.postMessage({
+          type: "init-error",
+          message: "OffscreenCanvas 2D context not available"
+        });
+        break;
+      }
+      if (typeof OffscreenCanvas === "function") {
+        try {
+          mlCanvas = new OffscreenCanvas(1, 1);
+          mlCtx = mlCanvas.getContext("2d");
+        } catch (err) {
+          mlCanvas = null;
+          mlCtx = null;
+        }
+      } else {
+        mlCanvas = null;
+        mlCtx = null;
+      }
+      if (useML && !mlCtx) {
+        useML = false;
+      }
       await loadOpenCV();
       if (useML && data.model) {
         await ensureModel(data.model.url, data.model.input, data.model.output);
