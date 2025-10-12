@@ -63,6 +63,10 @@ const closeBtn = document.getElementById("closeBtn");
 const toastEl = document.getElementById("toast");
 const stageEl = document.querySelector(".stage");
 const dropZone = document.getElementById("uploadDropZone");
+const autoCaptureBtn = document.getElementById("autoCaptureBtn");
+const deleteBtn = document.getElementById("deleteBtn");
+const arrangeBtn = document.getElementById("arrangeBtn");
+const addPageBtn = document.getElementById("addPageBtn");
 if (torchBtn) {
   torchBtn.hidden = true;
   torchBtn.dataset.active = "false";
@@ -78,9 +82,9 @@ const adjustHandleContainer = document.getElementById("adjustHandles");
 const adjustHandles = document.querySelectorAll("#adjustHandles .handle");
 const filterButtons = document.querySelectorAll("#filterBar [data-filter]");
 const scannerApp = document.querySelector(".scanner-app");
-const appSubtitle = document.getElementById("appSubtitle");
-const flowGuideStep = document.getElementById("flowGuideStep");
-const flowGuideMessage = document.getElementById("flowGuideMessage");
+if (scannerApp) {
+  scannerApp.dataset.status = "search";
+}
 const controlHint = document.getElementById("controlHint");
 const FILTER_MODES = {
   BLACK_WHITE: "blackWhite",
@@ -133,6 +137,7 @@ let detectionWorkerReady = false;
 let detectionWorkerBusy = false;
 let detectionSupportsAutoCapture = false;
 let nextGenDetectionActive = false;
+let autoCaptureEnabled = ACTIVE_FLAGS.enableAutoCapture;
 let autoCapturePending = false;
 let autoCaptureLastTrigger = 0;
 let manualCaptureInFlight = false;
@@ -174,36 +179,33 @@ toastEl?.addEventListener("click", () => {
   }
 });
 
+function updateAutoCaptureUI() {
+  if (!autoCaptureBtn) return;
+  autoCaptureBtn.dataset.active = autoCaptureEnabled ? "true" : "false";
+  autoCaptureBtn.textContent = autoCaptureEnabled ? "Auto" : "Manual";
+  autoCaptureBtn.setAttribute("aria-pressed", autoCaptureEnabled ? "true" : "false");
+}
+
+updateAutoCaptureUI();
+
 function updateFlowUI(screen) {
   if (scannerApp) {
     scannerApp.dataset.screen = screen;
   }
-  if (appSubtitle) {
-    appSubtitle.textContent =
-      screen === "preview"
-        ? adjustActive
-          ? "Step 2 of 2 · Adjust"
-          : "Step 2 of 2 · Review"
-        : "Step 1 of 2 · Capture";
-  }
-  if (flowGuideStep) {
-    flowGuideStep.textContent = screen === "preview" ? "Step 2 of 2" : "Step 1 of 2";
-  }
-  if (flowGuideMessage) {
-    flowGuideMessage.textContent =
-      screen === "preview"
-        ? adjustActive
-          ? "Drag the corners to refine the crop, then tap Save."
-          : "Review the scan, adjust if needed, and continue to save."
-        : "Align your document inside the guide before capturing.";
+  if (saveBtn) {
+    if (screen === "preview") {
+      saveBtn.disabled = adjustActive;
+    } else {
+      saveBtn.disabled = true;
+    }
   }
   if (controlHint) {
     controlHint.textContent =
       screen === "preview"
         ? adjustActive
-          ? "Drag to adjust, then tap Done or Save."
-          : "Review the scan, then choose Save or Retake."
-        : "Capture or import to move to the next step.";
+          ? "Drag to adjust, then tap Done."
+          : "Review or add another page."
+        : "Capture, import, or toggle auto to continue.";
   }
 }
 
@@ -497,13 +499,34 @@ function drawGuide(quad, confident, displayRect) {
 function updateStatus(confident, lowFps = false, calibrating = false) {
   if (confident) {
     statusLabel.textContent = "Document detected";
+    if (scannerApp) {
+      scannerApp.dataset.status = "ready";
+    }
   } else if (calibrating) {
     statusLabel.textContent = "Calibrating detection…";
+    if (scannerApp) {
+      scannerApp.dataset.status = "calibrating";
+    }
   } else if (lowFps) {
     statusLabel.textContent = "Stabilizing camera…";
+    if (scannerApp) {
+      scannerApp.dataset.status = "calibrating";
+    }
   } else {
     statusLabel.textContent = "Searching for document…";
+    if (scannerApp) {
+      scannerApp.dataset.status = "search";
+    }
   }
+}
+
+function toggleAutoCapture() {
+  autoCaptureEnabled = !autoCaptureEnabled;
+  updateAutoCaptureUI();
+  if (!autoCaptureEnabled) {
+    clearAutoCaptureTimer();
+  }
+  showToast(autoCaptureEnabled ? "Auto capture on" : "Auto capture off");
 }
 
 function supportsNextGenDetection() {
@@ -612,7 +635,7 @@ function handleDetectionWorkerMessage(event) {
 }
 
 function triggerAutoCaptureFromWorker() {
-  if (!ACTIVE_FLAGS.enableAutoCapture) return;
+  if (!autoCaptureEnabled) return;
   const nowTs = performance.now();
   if (nowTs - autoCaptureLastTrigger < AUTO_CAPTURE_COOLDOWN_MS) return;
   if (!autoCapturePending && liveMode && !manualCaptureInFlight) {
@@ -740,7 +763,7 @@ function clearAutoCaptureTimer() {
 }
 
 function scheduleAutoCapture() {
-  if (!ACTIVE_FLAGS.enableAutoCapture || autoCapturePending || manualCaptureInFlight) return;
+  if (!autoCaptureEnabled || autoCapturePending || manualCaptureInFlight) return;
   const nowTs = performance.now();
   if (nowTs - autoCaptureLastTrigger < AUTO_CAPTURE_COOLDOWN_MS) return;
   clearAutoCaptureTimer();
@@ -1373,7 +1396,7 @@ function stopAdjustMode() {
   adjustCanvas.setAttribute("aria-hidden", "true");
   adjustHandleContainer.setAttribute("aria-hidden", "true");
   adjustHandleContainer.dataset.interactive = "false";
-  adjustBtn.textContent = "Adjust corners";
+  adjustBtn.textContent = "Edit";
   pointerState = null;
   showToast("Adjust corners disabled");
   updateFlowUI("preview");
@@ -1466,13 +1489,13 @@ adjustHandles.forEach((handle) => {
   handle.addEventListener("pointercancel", handleAdjustPointerUp);
 });
 
-function retake() {
+function retake(message = "Retake started") {
   captureData = null;
   defaultQuad = null;
   defaultQuadSize = { width: 0, height: 0 };
   resetLiveDetection();
   switchScreen("live");
-  showToast("Retake started");
+  showToast(message);
 }
 
 async function saveScan() {
@@ -1548,7 +1571,15 @@ galleryBtn?.addEventListener("click", () => {
   showToast("Opening document picker");
   galleryInput.click();
 });
-retakeBtn?.addEventListener("click", retake);
+retakeBtn?.addEventListener("click", () => retake());
+deleteBtn?.addEventListener("click", () => retake("Scan deleted"));
+arrangeBtn?.addEventListener("click", () => {
+  showToast("Arrange pages coming soon");
+});
+addPageBtn?.addEventListener("click", () => {
+  showToast("Add page coming soon");
+});
+autoCaptureBtn?.addEventListener("click", toggleAutoCapture);
 adjustBtn?.addEventListener("click", () => {
   if (!adjustActive) startAdjustMode();
   else stopAdjustMode();
