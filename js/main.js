@@ -136,6 +136,14 @@ function loop(){
   detCtx.drawImage(els.cam, 0, 0, dw, dh);
   const src = cv.imread(detCanvas);
 
+  // DEBUG: show mask on overlay corner (comment out in production)
+if (window.__debugMasks){
+  const { brightMask, darkMask } = DetectorDebug.maskPolarityDebug(src);
+  const dbg = document.getElementById('overlay').getContext('2d');
+  const img = new ImageData(new Uint8ClampedArray(brightMask.data), brightMask.cols, brightMask.rows);
+  // ...draw small thumbnail etc.
+}
+  
   const quad = findDocumentQuad(src);
 
   if(quad){
