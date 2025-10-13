@@ -112,10 +112,37 @@ function iouBox(a,b){ const ix0=Math.max(a.x0,b.x0),iy0=Math.max(a.y0,b.y0),ix1=
 function capCornerStep(prev,next,maxStep){ const dx=next.x-prev.x, dy=next.y-prev.y; const d=Math.hypot(dx,dy); if(d<=maxStep) return next; const s=maxStep/d; return {x:prev.x+dx*s,y:prev.y+dy*s}; }
 
 function findDocumentQuad(src){
-  const gray=new cv.Mat(); cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
-  cv.GaussianBlur(gray,gray,new cv.Size(5,5),0);
-  const edges=new cv.Mat(); cv.Canny(gray,edges,75,200);
-  const contours=new cv.MatVector(); const hierarchy=new cv.Mat();
+  const gray=new cv.Mat();
+  cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
+
+  const eq=new cv.Mat();
+  cv.equalizeHist(gray,eq);
+
+  const blur=new cv.Mat();
+  cv.GaussianBlur(eq,blur,new cv.Size(5,5),0);
+
+  const grad=new cv.Mat();
+  const gradKernel=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(3,3));
+  cv.morphologyEx(blur,grad,cv.MORPH_GRADIENT,gradKernel);
+
+  const mean=new cv.Mat();
+  const stddev=new cv.Mat();
+  cv.meanStdDev(grad,mean,stddev);
+  const m=mean.doubleAt(0,0);
+  const s=stddev.doubleAt(0,0);
+  let lower=Math.max(20,m - s*0.5);
+  let upper=Math.min(240,m + s*2.5);
+  if(upper<=lower) upper=Math.min(255,lower+40);
+
+  const edges=new cv.Mat();
+  cv.Canny(grad,edges,lower,upper);
+
+  const closeKernel=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(5,5));
+  cv.morphologyEx(edges,edges,cv.MORPH_CLOSE,closeKernel);
+  cv.dilate(edges,edges,closeKernel);
+
+  const contours=new cv.MatVector();
+  const hierarchy=new cv.Mat();
   cv.findContours(edges,contours,hierarchy,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
   let bestArea=0,bestPoly=null;
   for(let i=0;i<contours.size();i++){
@@ -126,7 +153,9 @@ function findDocumentQuad(src){
       if(area>bestArea){ bestArea=area; if(bestPoly) bestPoly.delete(); bestPoly=approx; } else approx.delete();
     } else approx.delete(); cnt.delete();
   }
-  gray.delete(); edges.delete(); hierarchy.delete(); contours.delete();
+  gray.delete(); eq.delete(); blur.delete(); grad.delete(); gradKernel.delete();
+  mean.delete(); stddev.delete(); edges.delete(); closeKernel.delete();
+  hierarchy.delete(); contours.delete();
   if(!bestPoly) return null;
   const pts=[]; for(let i=0;i<4;i++){ pts.push({x:bestPoly.intPtr(i,0)[0], y:bestPoly.intPtr(i,0)[1]}); } bestPoly.delete();
   const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
