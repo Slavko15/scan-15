@@ -39,7 +39,7 @@ const SMOOTH_ALPHA = 0.18;
 let lockActive = false;
 let lockFrames = 0;
 const LOCK_HYST = 18;
-let MAX_STEP_PX = 8; // tighten to 6 if you still see jitter
+let MAX_STEP_PX = 6; // tighten to 6 if you still see jitter
 
 // edit mode
 let editMode=false, editQuad=null, dragIdx=-1;
