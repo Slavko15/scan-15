@@ -123,11 +123,29 @@ function capCornerStep(prev,next,maxStep){ const dx=next.x-prev.x, dy=next.y-pre
 function autoCanny(gray){
   const hist = new cv.Mat(), mask = new cv.Mat();
   cv.calcHist(gray,[0],mask,hist,[256],[0,256]);
-  let total = gray.rows*gray.cols, s=0, med=0;
-  for(let i=0;i<256;i++){ s+=hist.data32F[i]; if(s>=total/2){ med=i; break; } }
+  const total = gray.rows*gray.cols;
+  const percentile = (p)=>{
+    const target = total * p;
+    let acc = 0;
+    for(let i=0;i<256;i++){ acc += hist.data32F[i]; if(acc>=target) return i; }
+    return 255;
+  };
+  const p10 = percentile(0.10);
+  const p50 = percentile(0.50);
+  const p90 = percentile(0.90);
+  const contrast = Math.max(1, p90 - p10);
+  let lower = Math.max(5, Math.min(p50 - contrast*0.6, p50*0.8));
+  let upper = Math.min(255, Math.max(p90 + contrast*0.6, p50 + contrast));
+  if(contrast < 35 || upper - lower < 45){
+    lower = Math.max(5, Math.min(p10 * 0.5, 45));
+    upper = Math.min(255, lower + Math.max(contrast*2.2, 60));
+  }
+  if(lower >= upper){
+    upper = Math.min(255, lower + 30);
+    lower = Math.max(5, upper * 0.5);
+  }
   hist.delete(); mask.delete();
-  const sigma=.33;
-  return {lower: Math.max(0,(1-sigma)*med), upper: Math.min(255,(1+sigma)*med)};
+  return {lower, upper};
 }
 function edgesForLightBG(srcRGBA){
   const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
@@ -135,7 +153,12 @@ function edgesForLightBG(srcRGBA){
   // illumination correction
   const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
   const bg = new cv.Mat(); cv.morphologyEx(gray, bg, cv.MORPH_OPEN, kernel);
-  const corr = new cv.Mat(); cv.subtract(gray, bg, corr); cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
+  const diff16 = new cv.Mat();
+  const emptyMask = new cv.Mat();
+  cv.subtract(gray, bg, diff16, emptyMask, cv.CV_16S);
+  emptyMask.delete();
+  const corr = new cv.Mat();
+  cv.normalize(diff16, corr, 0, 255, cv.NORM_MINMAX, cv.CV_8U);
 
   // local contrast
   const clahe = new cv.CLAHE(2.0, new cv.Size(8,8));
@@ -155,7 +178,7 @@ function edgesForLightBG(srcRGBA){
     cv.Canny(ab, edges, 50, 150); inv.delete(); ab.delete();
   }
 
-  gray.delete(); kernel.delete(); bg.delete(); corr.delete(); clahe.delete(); eq.delete(); smooth.delete();
+  gray.delete(); kernel.delete(); bg.delete(); diff16.delete(); corr.delete(); clahe.delete(); eq.delete(); smooth.delete();
   return edges;
 }
 function quadFromHough(edges){
@@ -181,13 +204,35 @@ function docBrightnessScore(srcRGBA, quad){
   const poly = cv.matFromArray(4,1,cv.CV_32SC2, quad.flatMap(p=>[p.x,p.y]));
   cv.fillPoly(mask, [poly], new cv.Scalar(255));
   const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
-  const meanIn = cv.mean(gray, mask)[0];
+  const meanInside = cv.mean(gray, mask)[0];
+
+  const meanMat = new cv.Mat();
+  const stdMat = new cv.Mat();
+  cv.meanStdDev(gray, meanMat, stdMat, mask);
+  const stdArr = stdMat.data64F || stdMat.data32F || stdMat.data;
+  const insideStd = stdArr ? stdArr[0] : 0;
+  meanMat.delete(); stdMat.delete();
+
   const border = new cv.Mat();
   const k = cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(25,25));
   cv.dilate(mask, border, k); cv.bitwise_not(border, border);
-  const meanOut = cv.mean(gray, border)[0];
-  mask.delete(); poly.delete(); gray.delete(); border.delete(); k.delete();
-  return Math.abs(meanIn - meanOut);
+  const meanOutside = cv.mean(gray, border)[0];
+
+  const lap = new cv.Mat();
+  cv.Laplacian(gray, lap, cv.CV_16S, 3);
+  const lapAbs = new cv.Mat();
+  cv.convertScaleAbs(lap, lapAbs);
+  const edgeStrength = cv.mean(lapAbs, mask)[0] / 255;
+
+  const diff = meanInside - meanOutside;
+  const brightBias = diff > 0 ? diff : diff * 0.35;
+  const uniformBoost = Math.max(0, 20 - Math.min(20, insideStd)) * 0.8;
+  const score = brightBias + Math.abs(diff) * 0.3 + uniformBoost + edgeStrength * 30;
+
+  lap.delete(); lapAbs.delete();
+  border.delete(); k.delete();
+  mask.delete(); poly.delete(); gray.delete();
+  return score;
 }
 
 // main detector
