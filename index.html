@@ -88,10 +88,13 @@
   <!-- Optional page backdrop dim when sheet open -->
   <div id="backdrop" class="backdrop" hidden></div>
 
-  <!-- ====== Libraries (global) ====== -->
-  <!-- OpenCV.js (ensure correct path; use a local build or CDN) -->
-  <!-- Example CDN: https://docs.opencv.org/4.x/opencv.js  -->
-  <script src="libs/opencv.js"></script>
+<script>
+  window.Module = {
+    locateFile: (p) => p, // CDN serves both js & wasm from same path
+    onRuntimeInitialized(){ window.__cvReady = true; }
+  };
+</script>
+<script src="https://docs.opencv.org/4.x/opencv.js"></script>
 
   <!-- Tesseract.js -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
