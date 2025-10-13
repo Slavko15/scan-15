@@ -67,11 +67,35 @@ let detScale = { sx: 1, sy: 1 }, croppedCanvas = null;
 const SMOOTH_ALPHA = 0.18;
 let lockActive = false, lockFrames = 0;
 const LOCK_HYST = 18;
-let MAX_STEP_PX = 8; // set to 6 if you still see jitter
+let MAX_STEP_PX = 8; // adapted dynamically once video metadata is known
+const STABLE_FRAMES = 15;
 
 // detection canvas (reused)
 const detCanvas = document.createElement('canvas');
 const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+
+function renderDebugMaskOverlay(){
+  if(!window.__debugMasks) return;
+  const dbgCanvas = window.__debugMaskCanvas;
+  if(!dbgCanvas) return;
+  const ctx = els.overlay.getContext('2d');
+  const pad = 12;
+  const maxWidth = Math.max(80, Math.min(dbgCanvas.width, els.overlay.width * 0.22));
+  const scale = maxWidth / Math.max(1, dbgCanvas.width);
+  const drawW = maxWidth;
+  const drawH = Math.round(dbgCanvas.height * scale);
+  ctx.save();
+  ctx.globalAlpha = 0.9;
+  ctx.drawImage(dbgCanvas, pad, pad, drawW, drawH);
+  ctx.restore();
+  if(window.__debugMaskLabel){
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.font = '12px/1.2 "Inter", "Segoe UI", sans-serif';
+    ctx.fillText(window.__debugMaskLabel, pad + 2, pad + drawH + 14);
+    ctx.restore();
+  }
+}
 
 // filter UI
 let filterMode = 'original';
@@ -129,68 +153,76 @@ function loop(){
   const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
   const maxDim = 1440; // a bit larger to help pale edges
   const scale = Math.min(1, maxDim/Math.max(vw,vh));
-  const dw = Math.round(vw*scale), dh = Math.round(vh*scale);
+  const dw = Math.max(1, Math.round(vw*scale));
+  const dh = Math.max(1, Math.round(vh*scale));
   detScale = { sx: vw/dw, sy: vh/dh };
+  MAX_STEP_PX = Math.max(6, Math.min(18, Math.round(Math.max(dw, dh)/160)));
 
   detCanvas.width = dw; detCanvas.height = dh;
   detCtx.drawImage(els.cam, 0, 0, dw, dh);
-  const src = cv.imread(detCanvas);
 
-  // DEBUG: show mask on overlay corner (comment out in production)
-if (window.__debugMasks){
-  const { brightMask, darkMask } = DetectorDebug.maskPolarityDebug(src);
-  const dbg = document.getElementById('overlay').getContext('2d');
-  const img = new ImageData(new Uint8ClampedArray(brightMask.data), brightMask.cols, brightMask.rows);
-  // ...draw small thumbnail etc.
-}
-  
-  const quad = findDocumentQuad(src);
+  let src = null;
+  try{
+    src = cv.imread(detCanvas);
+    const quad = findDocumentQuad(src);
+    const cand = quad ? isDocCandidate(quad, dw, dh) : { ok:false, reason:'Searching…' };
+    const isFallbackFrame = quad && quad.__fallback === 'frame';
+    const candidateOk = cand.ok && !isFallbackFrame;
 
-  if(quad){
-    const cand = isDocCandidate(quad, dw, dh);
-
-    if(!smoothQuad) smoothQuad = quad.map(p=>({x:p.x,y:p.y}));
-    else{
+    if(!smoothQuad){
+      smoothQuad = quad.map(p=>({x:p.x,y:p.y}));
+    }else{
       for(let i=0;i<4;i++){
         const target = {
           x: smoothQuad[i].x*(1-SMOOTH_ALPHA) + quad[i].x*SMOOTH_ALPHA,
-          y: smoothQuad[i].y*(1-SMOOTH_ALPHA) + quad[i].y*SMOOTH_ALPHA
+          y: smoothQuad[i].y*(1-SMOOTH_ALPHA) + quad[i].y*SMOOTH_ALPHA,
         };
         smoothQuad[i] = capCornerStep(smoothQuad[i], target, MAX_STEP_PX);
       }
     }
+    smoothQuad.__fallback = quad.__fallback;
 
-    // detection → video → overlay
-    const overlayQuad = videoToOverlayPoints(
-      smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })),
-      els.cam, els.overlay
-    );
-    drawOverlay(els.overlay, overlayQuad, stableCount);
-
-    const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
+    const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.88 : false;
     lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
-    lockActive = lockFrames > LOCK_HYST;
-    stableCount = (cand.ok && lockActive) ? Math.min(stableCount+1,60) : 0;
-    lastQuad = quad;
+    const locked = lockFrames > LOCK_HYST;
+    lockActive = candidateOk && locked;
+    stableCount = lockActive ? Math.min(stableCount+1,60) : 0;
 
+    const videoQuad = smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy }));
+    const overlayQuad = videoToOverlayPoints(videoQuad, els.cam, els.overlay);
+    drawOverlay(els.overlay, overlayQuad, stableCount);
+    renderDebugMaskOverlay();
+
+    const holdReady = lockActive && stableCount >= STABLE_FRAMES;
     if(els.callout && els.calloutText){
       els.callout.hidden = false;
-      els.calloutText.textContent = cand.ok ? 'Hold steady…' : cand.reason;
+      let msg;
+      if(isFallbackFrame){
+        msg = 'Searching for document…';
+      }else if(candidateOk){
+        msg = holdReady ? 'Hold steady…' : 'Align & fill frame';
+      }else{
+        msg = cand.reason || 'Align document';
+      }
+      els.calloutText.textContent = msg;
     }
 
-    if(autoMode && cand.ok && lockActive && stableCount>15){
-      const scaled = smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy }));
-      captureWithQuad(scaled);
+    if(autoMode && candidateOk && holdReady){
+      captureWithQuad(videoQuad);
       stableCount = 0;
     }
-  } else {
+
+    lastQuad = quad.map(p=>({x:p.x,y:p.y}));
+    lastQuad.__fallback = quad.__fallback;
+  }catch(err){
+    console.error('Detector loop error', err);
     drawOverlay(els.overlay, null, 0);
     stableCount = 0; lastQuad = null; smoothQuad = null; lockActive = false; lockFrames = 0;
     if(els.callout) els.callout.hidden = true;
+  }finally{
+    if(src) src.delete();
+    requestAnimationFrame(loop);
   }
-
-  src.delete();
-  requestAnimationFrame(loop);
 }
 
 // ------------ Capture / filters / OCR ------------
@@ -318,7 +350,8 @@ function saveJpg(){
 // ------------ Wire & Boot ------------
 function wire(){
   els.btnCapture.addEventListener('click', ()=>{
-    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : lastQuad;
+    const detQ = smoothQuad || lastQuad;
+    const q = detQ ? detQ.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
     captureWithQuad(q);
   });
   els.btnRetake.addEventListener('click', ()=>{
@@ -340,8 +373,10 @@ function wire(){
 
   // Keep overlay aligned on resize/orientation change
   window.addEventListener('resize', ()=>{
-    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
+    const detQ = smoothQuad || lastQuad;
+    const q = detQ ? detQ.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
     drawOverlay(els.overlay, q ? videoToOverlayPoints(q, els.cam, els.overlay) : null, stableCount);
+    renderDebugMaskOverlay();
   });
 }
 
@@ -350,11 +385,22 @@ function boot(){
   setLibStatus('Loading OpenCV…');
 
   // Poll for OpenCV readiness
-  const cvReady = new Promise(res=>{
-    if(window.cv && cv.getBuildInformation) return res();
+  const cvReady = new Promise((res)=>{
+    if(window.cv && typeof cv.getBuildInformation === 'function') return res();
+    const start = performance.now();
     const t = setInterval(()=>{
-      if(window.cv && cv.getBuildInformation){
+      if(window.cv && typeof cv.getBuildInformation === 'function'){
         clearInterval(t); res();
+        return;
+      }
+      if(window.__cvReady && window.cv){
+        clearInterval(t); res();
+        return;
+      }
+      if(performance.now() - start > 20000){
+        clearInterval(t);
+        setLibStatus('OpenCV load timeout — continuing…');
+        res();
       }
     }, 50);
   });
@@ -383,6 +429,11 @@ function boot(){
 
   setFilter('original');
   wire();
+
+  els.cam.addEventListener('loadedmetadata', ()=>{
+    drawOverlay(els.overlay, null, 0);
+    renderDebugMaskOverlay();
+  });
 }
 
 document.addEventListener('DOMContentLoaded', boot);

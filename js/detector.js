@@ -7,6 +7,24 @@ function polyArea(pts){
   return Math.abs(a/2);
 }
 
+function orderCorners(pts){
+  if(!pts || pts.length<4) return pts ? pts.slice(0,4) : null;
+  const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
+  const tl=pts.reduce((a,b)=>sum(a)<=sum(b)?a:b);
+  const br=pts.reduce((a,b)=>sum(a)>=sum(b)?a:b);
+  const tr=pts.reduce((a,b)=>diff(a)>=diff(b)?a:b);
+  const bl=pts.reduce((a,b)=>diff(a)<=diff(b)?a:b);
+  return [tl,tr,br,bl].map(p=>({x:p.x,y:p.y}));
+}
+
+function cloneQuadWithMeta(src){
+  if(!src) return null;
+  const q=src.map(p=>({x:p.x,y:p.y}));
+  if(src.__route) q.__route = src.__route;
+  if(src.__fallback) q.__fallback = src.__fallback;
+  return q;
+}
+
 /* -------------------- illumination & primitives (cv only inside) -------------------- */
 function illumCorrectGray(src){
   const g=new cv.Mat(); cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
@@ -95,42 +113,65 @@ function hullQuad(cnt){
   let quad=null;
   if(approx.rows>=4){
     const pts=[]; for(let j=0;j<approx.rows;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
-    const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
-    const tl=pts.reduce((a,b)=>sum(a)<sum(b)?a:b);
-    const br=pts.reduce((a,b)=>sum(a)>sum(b)?a:b);
-    const tr=pts.reduce((a,b)=>diff(a)>diff(b)?a:b);
-    const bl=pts.reduce((a,b)=>diff(a)<diff(b)?a:b);
-    quad=[tl,tr,br,bl];
+    quad=orderCorners(pts);
   }
   hull.delete(); approx.delete(); return quad;
 }
 function quadFromMask(maskMat){
   const cs=new cv.MatVector(), h=new cv.Mat();
   cv.findContours(maskMat, cs, h, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-  let best=null, bestArea=0;
+  let bestIdx=-1, bestArea=0;
   for(let i=0;i<cs.size();i++){
     const cnt=cs.get(i); const a=cv.contourArea(cnt);
-    if(a>bestArea){ bestArea=a; best=cnt; }
+    if(a>bestArea){ bestArea=a; bestIdx=i; }
+    cnt.delete();
   }
-  if(!best){ cs.delete(); h.delete(); return null; }
+  if(bestIdx<0){ cs.delete(); h.delete(); return null; }
+  const best=cs.get(bestIdx);
   const peri=cv.arcLength(best,true);
   const approx=new cv.Mat(); cv.approxPolyDP(best,approx,0.02*peri,true);
   let quad=null;
   if(approx.rows===4 && cv.isContourConvex(approx)){
-    quad=[]; for(let j=0;j<4;j++){ const p=approx.intPtr(j,0); quad.push({x:p[0],y:p[1]}); }
+    const pts=[]; for(let j=0;j<4;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
+    quad=orderCorners(pts);
   }else{
     const h2=new cv.Mat(); cv.convexHull(best,h2,false,true);
     const peri2=cv.arcLength(h2,true);
     const a2=new cv.Mat(); cv.approxPolyDP(h2,a2,0.02*peri2,true);
     if(a2.rows===4 && cv.isContourConvex(a2)){
-      quad=[]; for(let j=0;j<4;j++){ const p=a2.intPtr(j,0); quad.push({x:p[0],y:p[1]}); }
+      const pts=[]; for(let j=0;j<4;j++){ const p=a2.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
+      quad=orderCorners(pts);
     }else{
       const r=cv.boundingRect(best);
-      quad=[{x:r.x,y:r.y},{x:r.x+r.width,y:r.y},{x:r.x+r.width,y:r.y+r.height},{x:r.x,y:r.y+r.height}];
+      quad=orderCorners([
+        {x:r.x,y:r.y},
+        {x:r.x+r.width,y:r.y},
+        {x:r.x+r.width,y:r.y+r.height},
+        {x:r.x,y:r.y+r.height},
+      ]);
+      if(quad) quad.__route = 'rect';
     }
     h2.delete(); a2.delete();
   }
-  approx.delete(); cs.delete(); h.delete(); return quad;
+  best.delete(); approx.delete(); cs.delete(); h.delete(); return quad;
+}
+
+function publishDebugMask(mask,label){
+  if(!window.__debugMasks || !mask) return;
+  try{
+    const previewW = Math.min(120, mask.cols);
+    const previewH = Math.max(1, Math.round(mask.rows * (previewW / Math.max(1, mask.cols))));
+    const resized=new cv.Mat();
+    cv.resize(mask,resized,new cv.Size(previewW,previewH),0,0,cv.INTER_AREA);
+    const rgba=new cv.Mat();
+    cv.cvtColor(resized,rgba,cv.COLOR_GRAY2RGBA);
+    const canvas=window.__debugMaskCanvas || document.createElement('canvas');
+    canvas.width=previewW; canvas.height=previewH;
+    cv.imshow(canvas,rgba);
+    window.__debugMaskCanvas = canvas;
+    window.__debugMaskLabel = label || '';
+    resized.delete(); rgba.delete();
+  }catch(e){ /* ignore debug failures */ }
 }
 
 /* -------------------- PUBLIC: find quad (SYNC) -------------------- */
@@ -149,9 +190,12 @@ export function findDocumentQuad(srcRGBA){
       if(approx.rows===4 && cv.isContourConvex(approx)){
         const a=cv.contourArea(approx);
         const pts=[]; for(let j=0;j<4;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
-        cands.push({ area:a, pts, src:'A' });
+        const quad=orderCorners(pts);
+        quad.__route='canny';
+        cands.push({ area:a, quad });
       }else{
-        const q=hullQuad(cnt); if(q) cands.push({ area: cv.contourArea(cnt), pts:q, src:'A-hull' });
+        const q=hullQuad(cnt);
+        if(q){ q.__route='canny-hull'; cands.push({ area: cv.contourArea(cnt), quad:q }); }
       }
       approx.delete(); cnt.delete();
     }
@@ -173,8 +217,12 @@ export function findDocumentQuad(srcRGBA){
     }
     const qb=quadFromMask(masks.bright);
     const qd=quadFromMask(masks.dark);
-    if(qb) cands.push({ area: polyArea(qb), pts: qb, src:'B-bright' });
-    if(qd) cands.push({ area: polyArea(qd), pts: qd, src:'B-dark' });
+    if(qb){ qb.__route = 'mask-bright'; cands.push({ area: polyArea(qb), quad: qb }); }
+    if(qd){ qd.__route = 'mask-dark';  cands.push({ area: polyArea(qd), quad: qd }); }
+    if(window.__debugMasks){
+      const dbgMask = qb ? masks.bright : (qd ? masks.dark : (masks.bright || masks.dark));
+      publishDebugMask(dbgMask, qb ? 'bright mask' : (qd ? 'dark mask' : 'mask'));
+    }
     masks.bright.delete(); masks.dark.delete();
   }catch(e){ /* continue */ }
 
@@ -185,7 +233,7 @@ export function findDocumentQuad(srcRGBA){
     cv.findContours(eC,csC,hC,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
     for(let i=0;i<csC.size();i++){
       const cnt=csC.get(i); const q=hullQuad(cnt);
-      if(q) cands.push({ area: cv.contourArea(cnt), pts:q, src:'C-scharr' });
+      if(q){ q.__route='scharr'; cands.push({ area: cv.contourArea(cnt), quad:q }); }
       cnt.delete();
     }
     hC.delete(); csC.delete(); eC.delete();
@@ -194,13 +242,7 @@ export function findDocumentQuad(srcRGBA){
   // If we have candidates, pick the largest and order TL,TR,BR,BL
   if(cands.length){
     cands.sort((a,b)=>b.area-a.area);
-    const q=cands[0].pts;
-    const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
-    const tl=q.reduce((a,b)=>sum(a)<sum(b)?a:b);
-    const br=q.reduce((a,b)=>sum(a)>sum(b)?a:b);
-    const tr=q.reduce((a,b)=>diff(a)>diff(b)?a:b);
-    const bl=q.reduce((a,b)=>diff(a)<diff(b)?a:b);
-    return [tl,tr,br,bl];
+    return cloneQuadWithMeta(cands[0].quad);
   }
 
   // ---- Guaranteed fallback: largest blob on simple grayscale Otsu ----
@@ -212,22 +254,24 @@ export function findDocumentQuad(srcRGBA){
     cv.morphologyEx(bin,bin,cv.MORPH_CLOSE,kClose);
     cv.morphologyEx(bin,bin,cv.MORPH_OPEN,kOpen);
     const q=quadFromMask(bin);
+    if(q){ q.__route = q.__route || 'otsu'; g.delete(); bin.delete(); kClose.delete(); kOpen.delete(); return cloneQuadWithMeta(q); }
+    if(window.__debugMasks) publishDebugMask(bin,'otsu');
     g.delete(); bin.delete(); kClose.delete(); kOpen.delete();
-    if(q){
-      const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
-      const tl=q.reduce((a,b)=>sum(a)<sum(b)?a:b);
-      const br=q.reduce((a,b)=>sum(a)>sum(b)?a:b);
-      const tr=q.reduce((a,b)=>diff(a)>diff(b)?a:b);
-      const bl=q.reduce((a,b)=>diff(a)<diff(b)?a:b);
-      return [tl,tr,br,bl];
-    }
   }catch(e){ /* fall through */ }
 
   // ---- Absolute last resort: centered 70% frame box (ensures overlay & crop) ----
   const W=srcRGBA.cols, H=srcRGBA.rows, s=0.70;
   const w=Math.round(W*s), h=Math.round(H*s);
   const x=Math.round((W-w)/2), y=Math.round((H-h)/2);
-  return [{x,y},{x:x+w,y},{x:x+w,y:y+h},{x,y:y+h}];
+  const fallback=[
+    {x,y},
+    {x:x+w,y},
+    {x:x+w,y:y+h},
+    {x,y:y+h},
+  ];
+  const ordered=orderCorners(fallback);
+  if(ordered){ ordered.__route='frame-fallback'; ordered.__fallback='frame'; }
+  return ordered || fallback;
 }
 
 /* -------------------- candidate gate (unchanged thresholds) -------------------- */
