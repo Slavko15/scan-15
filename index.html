@@ -8,6 +8,18 @@
   <meta name="theme-color" content="#111" />
 </head>
 <body>
+
+  <!-- OpenCV loader overlay -->
+<div id="libLoader" class="loader-overlay" aria-live="polite">
+  <div class="loader-card">
+    <div class="spinner"></div>
+    <div class="loader-text">
+      <div id="libStatus">Loading OpenCV…</div>
+      <small id="libHint">First load can take 5–15s on mobile.</small>
+    </div>
+  </div>
+</div>
+  
   <div id="app">
     <header class="topbar">
       <div class="title">Scanner</div>
