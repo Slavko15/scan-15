@@ -1,93 +1,100 @@
-// detector.js — robust, synchronous detector (no top-level cv usage)
-// Exports used by main.js: findDocumentQuad, isDocCandidate, enhanceAuto, removeShadow, superRes2x
+// detector.js — robust, synchronous detector with guarded polarity route + guaranteed fallback
+// Exports: findDocumentQuad, isDocCandidate, enhanceAuto, removeShadow, superRes2x
 
-// ------------ Small utils (no cv at top-level) ------------
+/* -------------------- small JS helpers (no cv at top-level) -------------------- */
 function polyArea(pts){
-  let a = 0;
-  for (let i=0;i<pts.length;i++){
-    const j=(i+1)%pts.length;
-    a += pts[i].x*pts[j].y - pts[j].x*pts[i].y;
-  }
+  let a=0; for(let i=0;i<pts.length;i++){ const j=(i+1)%pts.length; a+=pts[i].x*pts[j].y - pts[j].x*pts[i].y; }
   return Math.abs(a/2);
 }
 
-// ------------ Illumination + simple helpers (cv only inside functions) ------------
+/* -------------------- illumination & primitives (cv only inside) -------------------- */
 function illumCorrectGray(src){
-  const g = new cv.Mat(); cv.cvtColor(src, g, cv.COLOR_RGBA2GRAY);
-  const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
-  const bg = new cv.Mat(); cv.morphologyEx(g, bg, cv.MORPH_OPEN, k);
-  const corr = new cv.Mat(); cv.subtract(g, bg, corr); cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
-  g.delete(); k.delete(); bg.delete();
-  return corr; // CV_8U
+  const g=new cv.Mat(); cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
+  const k=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(31,31));
+  const bg=new cv.Mat(); cv.morphologyEx(g,bg,cv.MORPH_OPEN,k);
+  const corr=new cv.Mat(); cv.subtract(g,bg,corr); cv.normalize(corr,corr,0,255,cv.NORM_MINMAX);
+  g.delete(); k.delete(); bg.delete(); return corr; // 8U
 }
 function autoCanny(gray){
-  const hist = new cv.Mat(), mask = new cv.Mat();
+  const hist=new cv.Mat(), mask=new cv.Mat();
   cv.calcHist(gray,[0],mask,hist,[256],[0,256]);
-  let total = gray.rows*gray.cols, s=0, med=0;
+  let total=gray.rows*gray.cols, s=0, med=0;
   for(let i=0;i<256;i++){ s+=hist.data32F[i]; if(s>=total/2){ med=i; break; } }
   hist.delete(); mask.delete();
   const sigma=.33;
   return { lower: Math.max(0,(1-sigma)*med), upper: Math.min(255,(1+sigma)*med) };
 }
 
-// ------------ Edge / mask routes ------------
+/* -------------------- edge / mask routes -------------------- */
 function edgesA(src){ // CLAHE + bilateral + autoCanny
-  const corr = illumCorrectGray(src);
-  const clahe = new cv.CLAHE(2.0, new cv.Size(8,8));
-  const eq = new cv.Mat(); clahe.apply(corr, eq);
-  const blur = new cv.Mat(); cv.bilateralFilter(eq, blur, 7, 75, 75);
-  const th = autoCanny(blur);
-  const e = new cv.Mat(); cv.Canny(blur, e, th.lower, th.upper);
-  clahe.delete(); eq.delete(); blur.delete(); corr.delete();
-  return e;
+  const corr=illumCorrectGray(src);
+  const clahe=new cv.CLAHE(2.0,new cv.Size(8,8));
+  const eq=new cv.Mat(); clahe.apply(corr,eq);
+  const blur=new cv.Mat(); cv.bilateralFilter(eq,blur,7,75,75);
+  const th=autoCanny(blur);
+  const e=new cv.Mat(); cv.Canny(blur,e,th.lower,th.upper);
+  clahe.delete(); eq.delete(); blur.delete(); corr.delete(); return e;
 }
-function maskAdaptiveOtsu(src){ // polarity-aware paper segmentation (Lab L)
-  const lab = new cv.Mat(); cv.cvtColor(src, lab, cv.COLOR_RGBA2Lab);
-  const planes = new cv.MatVector(); cv.split(lab, planes);
-  const L = planes.get(0);
+function edgesScharr(src){ // strong on faint borders
+  const corr=illumCorrectGray(src);
+  const gx=new cv.Mat(), gy=new cv.Mat();
+  cv.Scharr(corr,gx,cv.CV_16S,1,0); cv.Scharr(corr,gy,cv.CV_16S,0,1);
+  const ax=new cv.Mat(), ay=new cv.Mat(); cv.convertScaleAbs(gx,ax); cv.convertScaleAbs(gy,ay);
+  const mag=new cv.Mat(); cv.addWeighted(ax,.5,ay,.5,0,mag);
+  const edges=new cv.Mat(); cv.threshold(mag,edges,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+  cv.medianBlur(edges,edges,3);
+  corr.delete(); gx.delete(); gy.delete(); ax.delete(); ay.delete(); mag.delete(); return edges;
+}
 
-  const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
-  const bg = new cv.Mat(); cv.morphologyEx(L, bg, cv.MORPH_OPEN, k);
-  const flat = new cv.Mat(); cv.subtract(L, bg, flat); cv.normalize(flat, flat, 0, 255, cv.NORM_MINMAX);
+/* ---- polarity masks with guard: prefer Lab L, fallback to grayscale ---- */
+function maskPolarityLab(src){
+  const lab=new cv.Mat(); cv.cvtColor(src,lab,cv.COLOR_RGBA2Lab); // may throw on some builds
+  const planes=new cv.MatVector(); cv.split(lab,planes);
+  const L=planes.get(0);
 
-  const bright = new cv.Mat(); cv.threshold(flat, bright, 0, 255, cv.THRESH_BINARY+cv.THRESH_OTSU);
-  const inv = new cv.Mat(); cv.bitwise_not(flat, inv);
-  const dark = new cv.Mat(); cv.threshold(inv, dark, 0, 255, cv.THRESH_BINARY+cv.THRESH_OTSU);
+  const k=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(31,31));
+  const bg=new cv.Mat(); cv.morphologyEx(L,bg,cv.MORPH_OPEN,k);
+  const flat=new cv.Mat(); cv.subtract(L,bg,flat); cv.normalize(flat,flat,0,255,cv.NORM_MINMAX);
 
-  const kClose = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(15,15));
-  const kOpen  = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(7,7));
-  cv.morphologyEx(bright, bright, cv.MORPH_CLOSE, kClose);
-  cv.morphologyEx(bright, bright, cv.MORPH_OPEN,  kOpen);
-  cv.morphologyEx(dark,   dark,   cv.MORPH_CLOSE, kClose);
-  cv.morphologyEx(dark,   dark,   cv.MORPH_OPEN,  kOpen);
+  const bright=new cv.Mat(); cv.threshold(flat,bright,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+  const inv=new cv.Mat(); cv.bitwise_not(flat,inv);
+  const dark=new cv.Mat(); cv.threshold(inv,dark,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
 
-  lab.delete(); L.delete(); bg.delete(); flat.delete(); inv.delete();
-  planes.delete(); k.delete(); kClose.delete(); kOpen.delete();
+  const kClose=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(15,15));
+  const kOpen =cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(7,7));
+  cv.morphologyEx(bright,bright,cv.MORPH_CLOSE,kClose); cv.morphologyEx(bright,bright,cv.MORPH_OPEN,kOpen);
+  cv.morphologyEx(dark,dark,cv.MORPH_CLOSE,kClose);     cv.morphologyEx(dark,dark,cv.MORPH_OPEN,kOpen);
+
+  lab.delete(); L.delete(); planes.delete(); k.delete(); bg.delete(); flat.delete(); inv.delete(); kClose.delete(); kOpen.delete();
   return { bright, dark };
 }
-function edgesScharr(src){ // good for faint borders
-  const corr = illumCorrectGray(src);
-  const gx=new cv.Mat(), gy=new cv.Mat();
-  cv.Scharr(corr, gx, cv.CV_16S, 1, 0);
-  cv.Scharr(corr, gy, cv.CV_16S, 0, 1);
-  const ax=new cv.Mat(), ay=new cv.Mat();
-  cv.convertScaleAbs(gx, ax); cv.convertScaleAbs(gy, ay);
-  const mag=new cv.Mat(); cv.addWeighted(ax, .5, ay, .5, 0, mag);
-  const edges=new cv.Mat(); cv.threshold(mag, edges, 0, 255, cv.THRESH_BINARY+cv.THRESH_OTSU);
-  const k = new cv.Mat(); cv.medianBlur(edges, edges, 3);
-  corr.delete(); gx.delete(); gy.delete(); ax.delete(); ay.delete(); mag.delete(); k.delete();
-  return edges;
+function maskPolarityGray(src){ // fallback if Lab unsupported
+  const g=new cv.Mat(); cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
+  const k=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(31,31));
+  const bg=new cv.Mat(); cv.morphologyEx(g,bg,cv.MORPH_OPEN,k);
+  const flat=new cv.Mat(); cv.subtract(g,bg,flat); cv.normalize(flat,flat,0,255,cv.NORM_MINMAX);
+
+  const bright=new cv.Mat(); cv.threshold(flat,bright,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+  const inv=new cv.Mat(); cv.bitwise_not(flat,inv);
+  const dark=new cv.Mat(); cv.threshold(inv,dark,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+
+  const kClose=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(15,15));
+  const kOpen =cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(7,7));
+  cv.morphologyEx(bright,bright,cv.MORPH_CLOSE,kClose); cv.morphologyEx(bright,bright,cv.MORPH_OPEN,kOpen);
+  cv.morphologyEx(dark,dark,cv.MORPH_CLOSE,kClose);     cv.morphologyEx(dark,dark,cv.MORPH_OPEN,kOpen);
+
+  g.delete(); k.delete(); bg.delete(); flat.delete(); inv.delete(); kClose.delete(); kOpen.delete();
+  return { bright, dark };
 }
 
-// ------------ Quad extraction helpers ------------
+/* -------------------- contour → quad helpers -------------------- */
 function hullQuad(cnt){
   const hull=new cv.Mat(); cv.convexHull(cnt,hull,false,true);
   const peri=cv.arcLength(hull,true);
-  const approx=new cv.Mat(); cv.approxPolyDP(hull, approx, 0.02*peri, true);
+  const approx=new cv.Mat(); cv.approxPolyDP(hull,approx,0.02*peri,true);
   let quad=null;
-  if (approx.rows >= 4){
-    const pts=[];
-    for(let j=0;j<approx.rows;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
+  if(approx.rows>=4){
+    const pts=[]; for(let j=0;j<approx.rows;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
     const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
     const tl=pts.reduce((a,b)=>sum(a)<sum(b)?a:b);
     const br=pts.reduce((a,b)=>sum(a)>sum(b)?a:b);
@@ -95,30 +102,26 @@ function hullQuad(cnt){
     const bl=pts.reduce((a,b)=>diff(a)<diff(b)?a:b);
     quad=[tl,tr,br,bl];
   }
-  hull.delete(); approx.delete();
-  return quad;
+  hull.delete(); approx.delete(); return quad;
 }
 function quadFromMask(maskMat){
-  const cs = new cv.MatVector(), h = new cv.Mat();
+  const cs=new cv.MatVector(), h=new cv.Mat();
   cv.findContours(maskMat, cs, h, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
   let best=null, bestArea=0;
   for(let i=0;i<cs.size();i++){
-    const cnt = cs.get(i);
-    const a = cv.contourArea(cnt);
+    const cnt=cs.get(i); const a=cv.contourArea(cnt);
     if(a>bestArea){ bestArea=a; best=cnt; }
   }
   if(!best){ cs.delete(); h.delete(); return null; }
-
-  // try approx→4; else hull→4; else bounding rect
-  const peri = cv.arcLength(best, true);
-  const approx = new cv.Mat(); cv.approxPolyDP(best, approx, 0.02*peri, true);
+  const peri=cv.arcLength(best,true);
+  const approx=new cv.Mat(); cv.approxPolyDP(best,approx,0.02*peri,true);
   let quad=null;
   if(approx.rows===4 && cv.isContourConvex(approx)){
     quad=[]; for(let j=0;j<4;j++){ const p=approx.intPtr(j,0); quad.push({x:p[0],y:p[1]}); }
   }else{
-    const h2=new cv.Mat(); cv.convexHull(best, h2, false, true);
+    const h2=new cv.Mat(); cv.convexHull(best,h2,false,true);
     const peri2=cv.arcLength(h2,true);
-    const a2=new cv.Mat(); cv.approxPolyDP(h2, a2, 0.02*peri2, true);
+    const a2=new cv.Mat(); cv.approxPolyDP(h2,a2,0.02*peri2,true);
     if(a2.rows===4 && cv.isContourConvex(a2)){
       quad=[]; for(let j=0;j<4;j++){ const p=a2.intPtr(j,0); quad.push({x:p[0],y:p[1]}); }
     }else{
@@ -127,75 +130,107 @@ function quadFromMask(maskMat){
     }
     h2.delete(); a2.delete();
   }
-  approx.delete(); cs.delete(); h.delete();
-  return quad;
+  approx.delete(); cs.delete(); h.delete(); return quad;
 }
 
-// ------------ PUBLIC: Find quad (SYNC) ------------
+/* -------------------- PUBLIC: find quad (SYNC) -------------------- */
 export function findDocumentQuad(srcRGBA){
-  // Route A: edges + contours
-  const cands = [];
+  const cands=[];
+
+  // Route A: Canny + contours (+ hull)
   try{
-    const eA = edgesA(srcRGBA);
-    const csA = new cv.MatVector(), hA = new cv.Mat();
-    cv.findContours(eA, csA, hA, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+    const eA=edgesA(srcRGBA);
+    const csA=new cv.MatVector(), hA=new cv.Mat();
+    cv.findContours(eA,csA,hA,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
     for(let i=0;i<csA.size();i++){
-      const cnt = csA.get(i);
-      const peri = cv.arcLength(cnt, true);
-      const approx = new cv.Mat(); cv.approxPolyDP(cnt, approx, 0.015*peri, true);
+      const cnt=csA.get(i);
+      const peri=cv.arcLength(cnt,true);
+      const approx=new cv.Mat(); cv.approxPolyDP(cnt,approx,0.015*peri,true);
       if(approx.rows===4 && cv.isContourConvex(approx)){
-        const a = cv.contourArea(approx);
+        const a=cv.contourArea(approx);
         const pts=[]; for(let j=0;j<4;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
         cands.push({ area:a, pts, src:'A' });
       }else{
-        const q = hullQuad(cnt);
-        if(q) cands.push({ area: cv.contourArea(cnt), pts:q, src:'A-hull' });
+        const q=hullQuad(cnt); if(q) cands.push({ area: cv.contourArea(cnt), pts:q, src:'A-hull' });
       }
       approx.delete(); cnt.delete();
     }
     hA.delete(); csA.delete(); eA.delete();
-  }catch(e){ /* ignore and continue */ }
+  }catch(e){ /* continue */ }
 
-  // Route B: polarity masks (bright/dark)
+  // Route B: Polarity-aware mask — Lab preferred, gray fallback
   try{
-    const { bright, dark } = maskAdaptiveOtsu(srcRGBA);
-    const qb = quadFromMask(bright);
-    const qd = quadFromMask(dark);
+    let masks=null;
+    try{
+      if('COLOR_RGBA2Lab' in cv && Number.isInteger(cv.COLOR_RGBA2Lab)){
+        masks = maskPolarityLab(srcRGBA);
+      }else{
+        masks = maskPolarityGray(srcRGBA);
+      }
+    }catch(err){
+      // If Lab conversion throws on this build, fallback to gray
+      masks = maskPolarityGray(srcRGBA);
+    }
+    const qb=quadFromMask(masks.bright);
+    const qd=quadFromMask(masks.dark);
     if(qb) cands.push({ area: polyArea(qb), pts: qb, src:'B-bright' });
     if(qd) cands.push({ area: polyArea(qd), pts: qd, src:'B-dark' });
-    bright.delete(); dark.delete();
-  }catch(e){}
+    masks.bright.delete(); masks.dark.delete();
+  }catch(e){ /* continue */ }
 
-  // Route C: Scharr edges + hull
+  // Route C: Scharr + hull
   try{
-    const eC = edgesScharr(srcRGBA);
-    const csC = new cv.MatVector(), hC = new cv.Mat();
-    cv.findContours(eC, csC, hC, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+    const eC=edgesScharr(srcRGBA);
+    const csC=new cv.MatVector(), hC=new cv.Mat();
+    cv.findContours(eC,csC,hC,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
     for(let i=0;i<csC.size();i++){
-      const cnt=csC.get(i);
-      const q=hullQuad(cnt);
+      const cnt=csC.get(i); const q=hullQuad(cnt);
       if(q) cands.push({ area: cv.contourArea(cnt), pts:q, src:'C-scharr' });
       cnt.delete();
     }
     hC.delete(); csC.delete(); eC.delete();
-  }catch(e){}
+  }catch(e){ /* continue */ }
 
-  if(!cands.length) return null;
+  // If we have candidates, pick the largest and order TL,TR,BR,BL
+  if(cands.length){
+    cands.sort((a,b)=>b.area-a.area);
+    const q=cands[0].pts;
+    const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
+    const tl=q.reduce((a,b)=>sum(a)<sum(b)?a:b);
+    const br=q.reduce((a,b)=>sum(a)>sum(b)?a:b);
+    const tr=q.reduce((a,b)=>diff(a)>diff(b)?a:b);
+    const bl=q.reduce((a,b)=>diff(a)<diff(b)?a:b);
+    return [tl,tr,br,bl];
+  }
 
-  // pick by area (simple & robust)
-  cands.sort((a,b)=>b.area-a.area);
-  const q = cands[0].pts;
+  // ---- Guaranteed fallback: largest blob on simple grayscale Otsu ----
+  try{
+    const g=illumCorrectGray(srcRGBA);
+    const bin=new cv.Mat(); cv.threshold(g,bin,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+    const kClose=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(13,13));
+    const kOpen =cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(7,7));
+    cv.morphologyEx(bin,bin,cv.MORPH_CLOSE,kClose);
+    cv.morphologyEx(bin,bin,cv.MORPH_OPEN,kOpen);
+    const q=quadFromMask(bin);
+    g.delete(); bin.delete(); kClose.delete(); kOpen.delete();
+    if(q){
+      const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
+      const tl=q.reduce((a,b)=>sum(a)<sum(b)?a:b);
+      const br=q.reduce((a,b)=>sum(a)>sum(b)?a:b);
+      const tr=q.reduce((a,b)=>diff(a)>diff(b)?a:b);
+      const bl=q.reduce((a,b)=>diff(a)<diff(b)?a:b);
+      return [tl,tr,br,bl];
+    }
+  }catch(e){ /* fall through */ }
 
-  // order TL,TR,BR,BL for consistency
-  const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
-  const tl=q.reduce((a,b)=>sum(a)<sum(b)?a:b);
-  const br=q.reduce((a,b)=>sum(a)>sum(b)?a:b);
-  const tr=q.reduce((a,b)=>diff(a)>diff(b)?a:b);
-  const bl=q.reduce((a,b)=>diff(a)<diff(b)?a:b);
-  return [tl,tr,br,bl];
+  // ---- Absolute last resort: centered 70% frame box (ensures overlay & crop) ----
+  const W=srcRGBA.cols, H=srcRGBA.rows, s=0.70;
+  const w=Math.round(W*s), h=Math.round(H*s);
+  const x=Math.round((W-w)/2), y=Math.round((H-h)/2);
+  return [{x,y},{x:x+w,y},{x:x+w,y:y+h},{x,y:y+h}];
 }
 
-// ------------ Candidate gate ------------
+/* -------------------- candidate gate (unchanged thresholds) -------------------- */
 export function isDocCandidate(quad,imgW,imgH){
   const area=polyArea(quad); const areaRatio=area/(imgW*imgH);
   const wTop=Math.hypot(quad[1].x-quad[0].x,quad[1].y-quad[0].y);
@@ -205,7 +240,6 @@ export function isDocCandidate(quad,imgW,imgH){
   const w=Math.max(wTop,wBot), h=Math.max(hLeft,hRight);
   const ar=w/Math.max(1,h), hFrac=h/imgH;
 
-  // generous thresholds for long receipts on light/dark desks
   if(hFrac < 0.34 && areaRatio < 0.12) return {ok:false,reason:'Move closer'};
   if(hFrac >= 0.34 && areaRatio < 0.08) return {ok:false,reason:'Move closer'};
   if(ar < 0.22 || ar > 3.3) return {ok:false,reason:'Adjust angle'};
@@ -216,7 +250,7 @@ export function isDocCandidate(quad,imgW,imgH){
   return {ok:true,reason:'Hold steady…'};
 }
 
-// ------------ Filters ------------
+/* -------------------- filters -------------------- */
 export function enhanceAuto(canvas){
   const src=cv.imread(canvas);
   const gray=new cv.Mat(); cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
@@ -243,7 +277,7 @@ export function removeShadow(canvas){
   return out;
 }
 
-// ------------ Optional ESRGAN upscaling ------------
+/* -------------------- optional ESRGAN upscaling -------------------- */
 const ESRGAN_MODEL_URL = window.ESRGAN_MODEL_URL || "";
 let esrganModel=null, esrganScale=2;
 
