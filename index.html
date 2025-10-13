@@ -1,69 +1,100 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <title>Receipt Scanner</title>
-  <link rel="stylesheet" href="styles.css"/>
+  <link rel="stylesheet" href="styles.css" />
+  <meta name="theme-color" content="#111" />
 </head>
 <body>
-  <header class="app-header">
-    <h1>Scan</h1>
-    <div id="status" aria-live="polite">Loading camera…</div>
-  </header>
+  <div id="app">
+    <header class="topbar">
+      <div class="title">Scanner</div>
+      <div id="status" class="status">Loading…</div>
+    </header>
 
-  <main class="stage">
-    <video id="cam" playsinline muted autoplay></video>
-    <canvas id="overlay"></canvas>
-    <div id="callout" class="callout" hidden><span id="calloutText"></span></div>
-    <div id="flash" class="flash" hidden></div>
-  </main>
+    <main class="cam-wrap">
+      <!-- Video stream -->
+      <video id="cam" autoplay playsinline muted></video>
+      <!-- Overlay for guidance -->
+      <canvas id="overlay"></canvas>
 
-  <footer class="toolbar">
-    <button id="btnTorch">Torch</button>
-    <button id="btnCapture" class="primary">Capture</button>
-    <button id="btnAuto">Auto</button>
-    <button id="btnOcr">OCR</button>
-  </footer>
-
-  <div id="sheet" class="sheet" hidden>
-    <div class="sheet-content">
-      <canvas id="preview" class="preview" width="1200" height="1600"></canvas>
-
-      <div class="row gap">
-        <button id="btnRetake">Retake</button>
-        <button id="btnAdjust">Adjust</button>
-        <button id="btnApply" hidden>Apply Crop</button>
+      <!-- On-screen controls -->
+      <div class="controls">
+        <button id="btnTorch" class="btn">Torch</button>
+        <button id="btnAuto" class="btn">Auto</button>
+        <button id="btnCapture" class="btn primary">Capture</button>
+        <button id="btnOcr" class="btn">OCR</button>
       </div>
 
-      <div class="row gap filters">
-        <button id="fOriginal" class="chip primary">Original</button>
-        <button id="fGray" class="chip">Grayscale</button>
-        <button id="fBinarize" class="chip">Binarize</button>
+      <!-- Guidance callout -->
+      <div id="callout" class="callout" hidden>
+        <span id="calloutText">Hold steady…</span>
       </div>
 
-      <div class="row gap toggles">
-        <label class="switch"><input type="checkbox" id="optEnhance" checked/><span>Auto-enhance</span></label>
-        <label class="switch"><input type="checkbox" id="optShadow"/><span>Shadow removal</span></label>
-        <label class="switch"><input type="checkbox" id="optHiRes" checked/><span>Hi-Res capture</span></label>
-        <label class="switch"><input type="checkbox" id="optSR"/><span>Super-res</span></label>
-        <button id="btnSave" class="primary">Save JPG</button>
+      <!-- Flash effect -->
+      <div id="flash" class="flash" hidden></div>
+    </main>
+
+    <!-- Bottom sheet (preview + actions) -->
+    <section id="sheet" class="sheet" hidden>
+      <div class="sheet-grabber"></div>
+
+      <div class="sheet-row">
+        <canvas id="preview"></canvas>
       </div>
 
-      <textarea id="ocrText" class="ocr" rows="8" placeholder="OCR result…"></textarea>
-    </div>
+      <div class="sheet-row filters">
+        <div class="btn-group">
+          <button id="fOriginal" class="btn small primary">Original</button>
+          <button id="fGray" class="btn small">Grayscale</button>
+          <button id="fBinarize" class="btn small">Binarize</button>
+        </div>
+        <div class="options">
+          <label><input id="optEnhance" type="checkbox" /> Auto-enhance</label>
+          <label><input id="optShadow" type="checkbox" /> Shadow-removal</label>
+          <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
+          <label><input id="optSR" type="checkbox" /> Super-Res</label>
+        </div>
+      </div>
+
+      <div class="sheet-row actions">
+        <button id="btnAdjust" class="btn">Adjust</button>
+        <button id="btnApply" class="btn" hidden>Apply</button>
+        <div class="spacer"></div>
+        <button id="btnRetake" class="btn">Retake</button>
+        <button id="btnSave" class="btn primary">Save JPG</button>
+      </div>
+
+      <div class="sheet-row">
+        <textarea id="ocrText" placeholder="OCR output…" spellcheck="false"></textarea>
+      </div>
+    </section>
   </div>
+
+  <!-- Optional page backdrop dim when sheet open -->
   <div id="backdrop" class="backdrop" hidden></div>
 
-  <!-- Models: set local ESRGAN model path -->
-  <script>window.ESRGAN_MODEL_URL = "./models/esrgan2x/model.json";</script>
+  <!-- ====== Libraries (global) ====== -->
+  <!-- OpenCV.js (ensure correct path; use a local build or CDN) -->
+  <!-- Example CDN: https://docs.opencv.org/4.x/opencv.js  -->
+  <script src="libs/opencv.js"></script>
 
-  <!-- Libs (CDNs) -->
-  <script defer src="https://docs.opencv.org/4.x/opencv.js"></script>
-  <script defer src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <!-- Tesseract.js -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 
-  <!-- App -->
-  <script defer src="app.js"></script>
+  <!-- Optional: TensorFlow.js if you want ESRGAN super-resolution -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.14.0/dist/tf.min.js"></script>
+  <script>
+    // Set your ESRGAN model path (leave empty string to disable SR automatically)
+    // Put your TFJS model in ./models/esrgan2x/model.json or update the path below.
+    window.ESRGAN_MODEL_URL = "./models/esrgan2x/model.json";
+  </script>
+
+  <!-- ====== App (ES modules) ====== -->
+  <script type="module" src="js/utils.js"></script>
+  <script type="module" src="js/detector.js"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>
