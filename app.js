@@ -148,7 +148,7 @@ function isDocCandidate(quad,imgW,imgH){
   if(hFrac>=0.55 && areaRatio<0.12) return {ok:false,reason:'Move closer'};
   if(ar<0.35 || ar>2.2) return {ok:false,reason:'Adjust angle'};
   const inner={x0:imgW*0.12,y0:imgH*0.12,x1:imgW*0.88,y1:imgH*0.88};
-  const centered=quad.some(p=>p.x>=inner.x0&&p.x<=inner.x1&&p.y>=inner.y0&&p.y<=inner.y1);
+  const centered=quad.every(p=>p.x>=inner.x0&&p.x<=inner.x1&&p.y>=inner.y0&&p.y<=inner.y1);
   if(!centered) return {ok:false,reason:'Center document'};
   return {ok:true,reason:'Hold steady…'};
 }
