@@ -104,9 +104,11 @@ function drawOverlay(quad){
 }
 function videoToOverlayPoints(points){
   const vw=els.cam.videoWidth,vh=els.cam.videoHeight,ow=els.overlay.clientWidth,oh=els.overlay.clientHeight;
-  const va=vw/vh, oa=ow/oh; let sx,sy,dx,dy;
-  if(va>oa){ sx=ow/vw; sy=sx; dy=(oh-vh*sy)/2; dx=0; } else { sy=oh/vh; sx=sy; dx=(ow-vw*sx)/2; dy=0; }
-  return points.map(p=>({x:p.x*sx+dx,y:p.y*sy+dy}));
+  if(!vw||!vh||!ow||!oh) return points.map(p=>({x:p.x,y:p.y}));
+  const scale=Math.max(ow/vw, oh/vh);
+  const dx=(ow - vw*scale)/2;
+  const dy=(oh - vh*scale)/2;
+  return points.map(p=>({x:p.x*scale+dx,y:p.y*scale+dy}));
 }
 
 // ------------ Detection helpers ------------
