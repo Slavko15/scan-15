@@ -89,6 +89,7 @@
   <div id="backdrop" class="backdrop" hidden></div>
 
 <script>
+  window.__cvReady = false;
   window.Module = {
     locateFile: (p) => p, // CDN serves both js & wasm from same path
     onRuntimeInitialized(){ window.__cvReady = true; }
