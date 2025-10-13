@@ -179,11 +179,7 @@ function loop(){
       }
     }
 
-    // NEW: draw overlay using detection→video→overlay mapping
-    const overlayQuad = videoToOverlayPoints(
-      smoothQuad.map(p => ({ x: p.x * detScale.sx, y: p.y * detScale.sy }))
-    );
-    drawOverlay(overlayQuad);
+    drawOverlay(videoToOverlayPoints(smoothQuad));
 
     const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
     lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
@@ -398,14 +394,8 @@ function wire(){
   els.btnAdjust.addEventListener('click', ()=>{ if(!croppedCanvas) return; editMode=true; els.btnApply.hidden=false; els.btnAdjust.disabled=true; editQuad=toPreviewQuadFromCrop(); drawEditOverlay(); });
   els.btnApply.addEventListener('click', ()=>{ if(!editMode||!editQuad) return; applyAdjustedWarp(); editMode=false; editQuad=null; els.btnApply.hidden=true; els.btnAdjust.disabled=false; });
   bindPreviewDrag();
-
-  // NEW: keep overlay aligned after resize/orientation change
-  window.addEventListener('resize', () => {
-    const q = smoothQuad ? smoothQuad.map(p => ({ x: p.x * detScale.sx, y: p.y * detScale.sy })) : null;
-    drawOverlay(q ? videoToOverlayPoints(q) : null);
-  });
+  window.addEventListener('resize', ()=>drawOverlay(smoothQuad?videoToOverlayPoints(smoothQuad):null));
 }
-
 function boot(){
   const cvReady = new Promise(res=>{ if(window.cv && cv.getBuildInformation) return res(); const t=setInterval(()=>{ if(window.cv && cv.getBuildInformation){ clearInterval(t); res(); } },50); });
   Promise.all([initCamera(), cvReady]).then(async ()=>{
