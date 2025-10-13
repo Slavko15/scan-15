@@ -1,5 +1,6 @@
-// app.js — stabilized scanner with robust camera init, ESRGAN SR, OCR, filters, hi-res
+// app.js — stabilized scanner with robust camera init, light-BG detector, OCR, filters, ESRGAN SR
 
+// ------- Elements -------
 const els = {
   cam: document.getElementById('cam'),
   overlay: document.getElementById('overlay'),
@@ -38,12 +39,16 @@ const SMOOTH_ALPHA = 0.18;
 let lockActive = false;
 let lockFrames = 0;
 const LOCK_HYST = 18;
-const MAX_STEP_PX = 10;
+let MAX_STEP_PX = 8; // tighten to 6 if you still see jitter
 
 // edit mode
 let editMode=false, editQuad=null, dragIdx=-1;
 let tWorker=null;
 let filterMode='original';
+
+// reusable detection canvas
+const detCanvas = document.createElement('canvas');
+const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
 
 function setFilter(mode){
   filterMode=mode;
@@ -94,7 +99,8 @@ function drawOverlay(quad){
   const t=Date.now()/300, pulse=.6+.4*Math.sin(t);
   ctx.lineWidth=3; ctx.strokeStyle= (stableCount>15)?`rgba(72,255,140,${pulse})`:'#fff';
   ctx.beginPath(); ctx.moveTo(quad[0].x,quad[0].y); for(let i=1;i<4;i++) ctx.lineTo(quad[i].x,quad[i].y); ctx.closePath(); ctx.stroke();
-  ctx.fillStyle=(stableCount>15)?`rgba(72,255,140,${pulse})`:'#fff'; quad.forEach(p=>{ ctx.beginPath(); ctx.arc(p.x,p.y,5,0,Math.PI*2); ctx.fill(); });
+  ctx.fillStyle=(stableCount>15)?`rgba(72,255,140,${pulse})`:'#fff';
+  quad.forEach(p=>{ ctx.beginPath(); ctx.arc(p.x,p.y,5,0,Math.PI*2); ctx.fill(); });
 }
 function videoToOverlayPoints(points){
   const vw=els.cam.videoWidth,vh=els.cam.videoHeight,ow=els.overlay.clientWidth,oh=els.overlay.clientHeight;
@@ -111,30 +117,116 @@ function iouBox(a,b){ const ix0=Math.max(a.x0,b.x0),iy0=Math.max(a.y0,b.y0),ix1=
   return inter/Math.max(1,areaA+areaB-inter); }
 function capCornerStep(prev,next,maxStep){ const dx=next.x-prev.x, dy=next.y-prev.y; const d=Math.hypot(dx,dy); if(d<=maxStep) return next; const s=maxStep/d; return {x:prev.x+dx*s,y:prev.y+dy*s}; }
 
+// --- Light-background edge pipeline ---
+function autoCanny(gray){
+  const hist = new cv.Mat(), mask = new cv.Mat();
+  cv.calcHist(gray,[0],mask,hist,[256],[0,256]);
+  let total = gray.rows*gray.cols, s=0, med=0;
+  for(let i=0;i<256;i++){ s+=hist.data32F[i]; if(s>=total/2){ med=i; break; } }
+  hist.delete(); mask.delete();
+  const sigma=.33;
+  return {lower: Math.max(0,(1-sigma)*med), upper: Math.min(255,(1+sigma)*med)};
+}
+function edgesForLightBG(srcRGBA){
+  const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
+
+  // illumination correction
+  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
+  const bg = new cv.Mat(); cv.morphologyEx(gray, bg, cv.MORPH_OPEN, kernel);
+  const corr = new cv.Mat(); cv.subtract(gray, bg, corr); cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
+
+  // local contrast
+  const clahe = new cv.CLAHE(2.0, new cv.Size(8,8));
+  const eq = new cv.Mat(); clahe.apply(corr, eq);
+
+  // keep tiny text
+  const smooth = new cv.Mat(); cv.bilateralFilter(eq, smooth, 7, 75, 75);
+
+  // auto canny
+  const th = autoCanny(smooth);
+  const edges = new cv.Mat(); cv.Canny(smooth, edges, th.lower, th.upper);
+
+  // sparse fallback: invert + adaptive binarize + canny
+  if (cv.countNonZero(edges) < edges.rows*edges.cols*0.01) {
+    const inv = new cv.Mat(); cv.bitwise_not(smooth, inv);
+    const ab = new cv.Mat(); cv.adaptiveThreshold(inv, ab, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 31, 5);
+    cv.Canny(ab, edges, 50, 150); inv.delete(); ab.delete();
+  }
+
+  gray.delete(); kernel.delete(); bg.delete(); corr.delete(); clahe.delete(); eq.delete(); smooth.delete();
+  return edges;
+}
+function quadFromHough(edges){
+  const lines = new cv.Mat();
+  cv.HoughLinesP(edges, lines, 1, Math.PI/180, 60, 80, 10);
+  if (lines.rows < 4) { lines.delete(); return null; }
+  const horiz=[], vert=[];
+  for (let i=0;i<lines.rows;i++){
+    const a = lines.intPtr(i,0); const x1=a[0],y1=a[1],x2=a[2],y2=a[3];
+    const ang = Math.atan2(y2-y1, x2-x1);
+    (Math.abs(Math.sin(ang)) < 0.5 ? horiz : vert).push({x1,y1,x2,y2});
+  }
+  if (horiz.length<2 || vert.length<2) { lines.delete(); return null; }
+  const minX = Math.min(...vert.map(l=>Math.min(l.x1,l.x2)));
+  const maxX = Math.max(...vert.map(l=>Math.max(l.x1,l.x2)));
+  const minY = Math.min(...horiz.map(l=>Math.min(l.y1,l.y2)));
+  const maxY = Math.max(...horiz.map(l=>Math.max(l.y1,l.y2)));
+  lines.delete();
+  return [{x:minX,y:minY},{x:maxX,y:minY},{x:maxX,y:maxY},{x:minX,y:maxY}];
+}
+function docBrightnessScore(srcRGBA, quad){
+  const mask = new cv.Mat.zeros(srcRGBA.rows, srcRGBA.cols, cv.CV_8U);
+  const poly = cv.matFromArray(4,1,cv.CV_32SC2, quad.flatMap(p=>[p.x,p.y]));
+  cv.fillPoly(mask, [poly], new cv.Scalar(255));
+  const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
+  const meanIn = cv.mean(gray, mask)[0];
+  const border = new cv.Mat();
+  const k = cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(25,25));
+  cv.dilate(mask, border, k); cv.bitwise_not(border, border);
+  const meanOut = cv.mean(gray, border)[0];
+  mask.delete(); poly.delete(); gray.delete(); border.delete(); k.delete();
+  return Math.abs(meanIn - meanOut);
+}
+
+// main detector
 function findDocumentQuad(src){
-  const gray=new cv.Mat(); cv.cvtColor(src,gray,cv.COLOR_RGBA2GRAY);
-  cv.GaussianBlur(gray,gray,new cv.Size(5,5),0);
-  const edges=new cv.Mat(); cv.Canny(gray,edges,75,200);
-  const contours=new cv.MatVector(); const hierarchy=new cv.Mat();
-  cv.findContours(edges,contours,hierarchy,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
-  let bestArea=0,bestPoly=null;
+  const edges = edgesForLightBG(src);
+  const contours=new cv.MatVector(), hierarchy=new cv.Mat();
+  cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+  let polys = [];
   for(let i=0;i<contours.size();i++){
     const cnt=contours.get(i); const peri=cv.arcLength(cnt,true); const approx=new cv.Mat();
     cv.approxPolyDP(cnt,approx,0.015*peri,true);
     if(approx.rows===4 && cv.isContourConvex(approx)){
       const area=cv.contourArea(approx);
-      if(area>bestArea){ bestArea=area; if(bestPoly) bestPoly.delete(); bestPoly=approx; } else approx.delete();
-    } else approx.delete(); cnt.delete();
+      const pts=[]; for(let j=0;j<4;j++){ pts.push({x:approx.intPtr(j,0)[0], y:approx.intPtr(j,0)[1]}); }
+      polys.push({area, pts});
+    }
+    approx.delete(); cnt.delete();
   }
-  gray.delete(); edges.delete(); hierarchy.delete(); contours.delete();
-  if(!bestPoly) return null;
-  const pts=[]; for(let i=0;i<4;i++){ pts.push({x:bestPoly.intPtr(i,0)[0], y:bestPoly.intPtr(i,0)[1]}); } bestPoly.delete();
-  const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
-  const tl=pts.reduce((a,b)=>sum(a)<sum(b)?a:b);
-  const br=pts.reduce((a,b)=>sum(a)>sum(b)?a:b);
-  const tr=pts.reduce((a,b)=>diff(a)>diff(b)?a:b);
-  const bl=pts.reduce((a,b)=>diff(a)<diff(b)?a:b);
-  return [tl,tr,br,bl];
+  hierarchy.delete(); edges.delete();
+
+  polys.sort((a,b)=>b.area-a.area);
+  polys = polys.slice(0,3);
+
+  if (polys.length>0){
+    polys.forEach(p=>{ p.score = p.area + 500 * docBrightnessScore(src, p.pts); });
+    polys.sort((a,b)=>b.score-a.score);
+    let quad = polys[0].pts;
+    const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
+    const tl=quad.reduce((a,b)=>sum(a)<sum(b)?a:b);
+    const br=quad.reduce((a,b)=>sum(a)>sum(b)?a:b);
+    const tr=quad.reduce((a,b)=>diff(a)>diff(b)?a:b);
+    const bl=quad.reduce((a,b)=>diff(a)<diff(b)?a:b);
+    return [tl,tr,br,bl];
+  }
+
+  // fallback: Hough rectangle
+  const edges2 = edgesForLightBG(src);
+  const q = quadFromHough(edges2);
+  edges2.delete();
+  return q; // may be null
 }
 
 function isDocCandidate(quad,imgW,imgH){
@@ -148,11 +240,12 @@ function isDocCandidate(quad,imgW,imgH){
   if(hFrac>=0.55 && areaRatio<0.12) return {ok:false,reason:'Move closer'};
   if(ar<0.35 || ar>2.2) return {ok:false,reason:'Adjust angle'};
   const inner={x0:imgW*0.12,y0:imgH*0.12,x1:imgW*0.88,y1:imgH*0.88};
-  const centered=quad.every(p=>p.x>=inner.x0&&p.x<=inner.x1&&p.y>=inner.y0&&p.y<=inner.y1);
+  const centered=quad.some(p=>p.x>=inner.x0&&p.x<=inner.x1&&p.y>=inner.y0&&p.y<=inner.y1);
   if(!centered) return {ok:false,reason:'Center document'};
   return {ok:true,reason:'Hold steady…'};
 }
 
+// ------------ Main loop ------------
 function loop(){
   if(!detectorRunning) return;
   if(els.cam.readyState<2){ requestAnimationFrame(loop); return; }
@@ -162,10 +255,10 @@ function loop(){
   const dw=Math.round(vw*scale), dh=Math.round(vh*scale);
   detScale = { sx: vw/dw, sy: vh/dh };
 
-  const temp=document.createElement('canvas'); temp.width=dw; temp.height=dh;
-  const tctx=temp.getContext('2d',{willReadFrequently:true}); tctx.drawImage(els.cam,0,0,dw,dh);
-  let src=cv.imread(temp);
-  const quad=findDocumentQuad(src); const imgW=temp.width, imgH=temp.height; src.delete();
+  detCanvas.width=dw; detCanvas.height=dh;
+  detCtx.drawImage(els.cam,0,0,dw,dh);
+  let src=cv.imread(detCanvas);
+  const quad=findDocumentQuad(src); const imgW=dw, imgH=dh;
 
   if(quad){
     const cand=isDocCandidate(quad,imgW,imgH);
@@ -179,7 +272,11 @@ function loop(){
       }
     }
 
-    drawOverlay(videoToOverlayPoints(smoothQuad));
+    // ****** FIX: map detection → video pixels before overlay mapping ******
+    const overlayQuad = videoToOverlayPoints(
+      smoothQuad.map(p => ({ x: p.x * detScale.sx, y: p.y * detScale.sy }))
+    );
+    drawOverlay(overlayQuad);
 
     const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
     lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
@@ -197,6 +294,7 @@ function loop(){
     drawOverlay(null); stableCount=0; lastQuad=null; smoothQuad=null; lockActive=false; lockFrames=0;
     if(els.callout) els.callout.hidden=true;
   }
+  src.delete();
   requestAnimationFrame(loop);
 }
 
@@ -310,7 +408,7 @@ async function esrganUpscaleCanvas(canvas,tile=256,overlap=16){
       const upW=Math.round(w*esrganScale), upH=Math.round(h*esrganScale);
       const px=await tf.browser.toPixels(outT);
       const tmp=document.createElement('canvas'); tmp.width=upW; tmp.height=upH;
-      const ictx=tmp.getContext('2d'); ictx.putImageData(new ImageData(new Uint8ClampedArray(px),upW,upH),0,0);
+      tmp.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px),upW,upH),0,0);
       ctx.drawImage(tmp, Math.round(x0*esrganScale), Math.round(y0*esrganScale));
       patch.dispose(); pred.dispose(); outT.dispose(); await tf.nextFrame();
     }
@@ -393,15 +491,24 @@ function wire(){
   els.fBinarize && els.fBinarize.addEventListener('click', ()=>setFilter('binary'));
   els.btnAdjust.addEventListener('click', ()=>{ if(!croppedCanvas) return; editMode=true; els.btnApply.hidden=false; els.btnAdjust.disabled=true; editQuad=toPreviewQuadFromCrop(); drawEditOverlay(); });
   els.btnApply.addEventListener('click', ()=>{ if(!editMode||!editQuad) return; applyAdjustedWarp(); editMode=false; editQuad=null; els.btnApply.hidden=true; els.btnAdjust.disabled=false; });
+
+  // keep overlay aligned after resize/orientation change
+  window.addEventListener('resize', () => {
+    const q = smoothQuad ? smoothQuad.map(p => ({ x: p.x * detScale.sx, y: p.y * detScale.sy })) : null;
+    drawOverlay(q ? videoToOverlayPoints(q) : null);
+  });
+
+  // enable dragging in Adjust mode
   bindPreviewDrag();
-  window.addEventListener('resize', ()=>drawOverlay(smoothQuad?videoToOverlayPoints(smoothQuad):null));
 }
+
 function boot(){
   const cvReady = new Promise(res=>{ if(window.cv && cv.getBuildInformation) return res(); const t=setInterval(()=>{ if(window.cv && cv.getBuildInformation){ clearInterval(t); res(); } },50); });
   Promise.all([initCamera(), cvReady]).then(async ()=>{
     detectorRunning=true; requestAnimationFrame(loop);
     try{ tWorker = await Tesseract.createWorker('eng', 1); await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' }); els.status.textContent='Camera & OCR ready'; }catch(e){}
   });
-  wire(); setFilter('original');
+  setFilter('original');
+  wire();
 }
 document.addEventListener('DOMContentLoaded', boot);
