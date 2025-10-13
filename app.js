@@ -124,16 +124,34 @@ function autoCanny(gray){
   let total = gray.rows*gray.cols, s=0, med=0;
   for(let i=0;i<256;i++){ s+=hist.data32F[i]; if(s>=total/2){ med=i; break; } }
   hist.delete(); mask.delete();
-  const sigma=.33;
-  return {lower: Math.max(0,(1-sigma)*med), upper: Math.min(255,(1+sigma)*med)};
+  // IMPROVED: Use different sigma for bright vs dark images
+  const sigma = med > 160 ? 0.55 : 0.33; // More permissive for bright images
+  const lower = Math.max(20, (1-sigma)*med); // Minimum threshold of 20
+  const upper = Math.min(255, (1+sigma)*med);
+  return {lower, upper, median: med};
 }
 function edgesForLightBG(srcRGBA){
   const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
 
-  // illumination correction
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
-  const bg = new cv.Mat(); cv.morphologyEx(gray, bg, cv.MORPH_OPEN, kernel);
-  const corr = new cv.Mat(); cv.subtract(gray, bg, corr); cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
+  // Check image brightness
+  const meanBrightness = cv.mean(gray)[0];
+  const isBrightImage = meanBrightness > 160;
+
+  let corr = new cv.Mat();
+  let kernel;
+
+  if (isBrightImage) {
+    // For bright images: use morphological gradient to enhance edges
+    kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5,5));
+    cv.morphologyEx(gray, corr, cv.MORPH_GRADIENT, kernel);
+    cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
+  } else {
+    // Original approach for dark documents: illumination correction
+    kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
+    const bg = new cv.Mat(); cv.morphologyEx(gray, bg, cv.MORPH_OPEN, kernel);
+    cv.subtract(gray, bg, corr); cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
+    bg.delete();
+  }
 
   // local contrast
   const clahe = new cv.CLAHE(2.0, new cv.Size(8,8));
@@ -146,19 +164,32 @@ function edgesForLightBG(srcRGBA){
   const th = autoCanny(smooth);
   const edges = new cv.Mat(); cv.Canny(smooth, edges, th.lower, th.upper);
 
-  // sparse fallback: invert + adaptive binarize + canny
-  if (cv.countNonZero(edges) < edges.rows*edges.cols*0.01) {
-    const inv = new cv.Mat(); cv.bitwise_not(smooth, inv);
-    const ab = new cv.Mat(); cv.adaptiveThreshold(inv, ab, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 31, 5);
-    cv.Canny(ab, edges, 50, 150); inv.delete(); ab.delete();
+  // Enhanced fallback for sparse edges
+  if (cv.countNonZero(edges) < edges.rows*edges.cols*0.015) { // Increased from 0.01
+    if (isBrightImage) {
+      // For bright images: try Laplacian for subtle edges
+      const laplacian = new cv.Mat();
+      cv.Laplacian(smooth, laplacian, cv.CV_16S, 3);
+      cv.convertScaleAbs(laplacian, edges);
+      cv.threshold(edges, edges, 20, 255, cv.THRESH_BINARY);
+      laplacian.delete();
+    } else {
+      // Original fallback: invert + adaptive binarize + canny
+      const inv = new cv.Mat(); cv.bitwise_not(smooth, inv);
+      const ab = new cv.Mat(); cv.adaptiveThreshold(inv, ab, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 31, 5);
+      cv.Canny(ab, edges, 50, 150); inv.delete(); ab.delete();
+    }
   }
 
-  gray.delete(); kernel.delete(); bg.delete(); corr.delete(); clahe.delete(); eq.delete(); smooth.delete();
-  return edges;
+  gray.delete(); kernel.delete(); corr.delete(); clahe.delete(); eq.delete(); smooth.delete();
+  return {edges, meanBrightness};
 }
-function quadFromHough(edges){
+function quadFromHough(edges, meanBrightness=128){
   const lines = new cv.Mat();
-  cv.HoughLinesP(edges, lines, 1, Math.PI/180, 60, 80, 10);
+  // Lower thresholds for bright images to detect subtle edges
+  const threshold = meanBrightness > 160 ? 40 : 60;
+  const minLineLength = meanBrightness > 160 ? 60 : 80;
+  cv.HoughLinesP(edges, lines, 1, Math.PI/180, threshold, minLineLength, 10);
   if (lines.rows < 4) { lines.delete(); return null; }
   const horiz=[], vert=[];
   for (let i=0;i<lines.rows;i++){
@@ -187,10 +218,27 @@ function docBrightnessScore(srcRGBA, quad){
   mask.delete(); poly.delete(); gray.delete(); border.delete(); k.delete();
   return Math.abs(meanIn - meanOut);
 }
+function docTextureScore(srcRGBA, quad){
+  // Extract document region and calculate variance (texture)
+  const mask = new cv.Mat.zeros(srcRGBA.rows, srcRGBA.cols, cv.CV_8U);
+  const poly = cv.matFromArray(4,1,cv.CV_32SC2, quad.flatMap(p=>[p.x,p.y]));
+  cv.fillPoly(mask, [poly], new cv.Scalar(255));
+  const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
+  
+  // Calculate standard deviation (texture) inside quad
+  const mean = new cv.Mat(), stddev = new cv.Mat();
+  cv.meanStdDev(gray, mean, stddev, mask);
+  const textureScore = stddev.doubleAt(0, 0);
+  
+  mask.delete(); poly.delete(); gray.delete(); mean.delete(); stddev.delete();
+  return textureScore; // Higher = more texture = likely a document
+}
 
 // main detector
 function findDocumentQuad(src){
-  const edges = edgesForLightBG(src);
+  const edgeResult = edgesForLightBG(src);
+  const edges = edgeResult.edges;
+  const meanBrightness = edgeResult.meanBrightness;
   const contours=new cv.MatVector(), hierarchy=new cv.Mat();
   cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
@@ -211,7 +259,13 @@ function findDocumentQuad(src){
   polys = polys.slice(0,3);
 
   if (polys.length>0){
-    polys.forEach(p=>{ p.score = p.area + 500 * docBrightnessScore(src, p.pts); });
+    // Improved scoring: combine area, brightness contrast, and texture
+    polys.forEach(p=>{ 
+      const brightScore = docBrightnessScore(src, p.pts);
+      const textureScore = docTextureScore(src, p.pts);
+      // Texture score is more important for white objects (low brightness contrast)
+      p.score = p.area + 300 * brightScore + 200 * textureScore;
+    });
     polys.sort((a,b)=>b.score-a.score);
     let quad = polys[0].pts;
     const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
@@ -222,10 +276,10 @@ function findDocumentQuad(src){
     return [tl,tr,br,bl];
   }
 
-  // fallback: Hough rectangle
-  const edges2 = edgesForLightBG(src);
-  const q = quadFromHough(edges2);
-  edges2.delete();
+  // fallback: Hough rectangle with adaptive thresholds
+  const edgeResult2 = edgesForLightBG(src);
+  const q = quadFromHough(edgeResult2.edges, meanBrightness);
+  edgeResult2.edges.delete();
   return q; // may be null
 }
 
