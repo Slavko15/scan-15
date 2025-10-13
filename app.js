@@ -1,4 +1,4 @@
-// app.js — stabilized scanner with robust camera init, light-BG detector, OCR, filters, ESRGAN SR
+// app.js — stabilized scanner with robust light-BG detector, OCR, filters, ESRGAN SR
 
 // ------- Elements -------
 const els = {
@@ -117,62 +117,64 @@ function iouBox(a,b){ const ix0=Math.max(a.x0,b.x0),iy0=Math.max(a.y0,b.y0),ix1=
   return inter/Math.max(1,areaA+areaB-inter); }
 function capCornerStep(prev,next,maxStep){ const dx=next.x-prev.x, dy=next.y-prev.y; const d=Math.hypot(dx,dy); if(d<=maxStep) return next; const s=maxStep/d; return {x:prev.x+dx*s,y:prev.y+dy*s}; }
 
-// --- Light-background edge pipeline ---
+// --- Light-background edge pipeline & routes ---
 function autoCanny(gray){
   const hist = new cv.Mat(), mask = new cv.Mat();
   cv.calcHist(gray,[0],mask,hist,[256],[0,256]);
-  let total = gray.rows*gray.cols, s=0, med=0;
-  for(let i=0;i<256;i++){ s+=hist.data32F[i]; if(s>=total/2){ med=i; break; } }
+  let total=gray.rows*gray.cols, s=0, med=0;
+  for (let i=0;i<256;i++){ s+=hist.data32F[i]; if(s>=total/2){ med=i; break; } }
   hist.delete(); mask.delete();
   const sigma=.33;
-  return {lower: Math.max(0,(1-sigma)*med), upper: Math.min(255,(1+sigma)*med)};
+  return {lower:Math.max(0,(1-sigma)*med), upper:Math.min(255,(1+sigma)*med)};
 }
-function edgesForLightBG(srcRGBA){
-  const gray = new cv.Mat(); cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
-
-  // illumination correction
-  const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(31,31));
-  const bg = new cv.Mat(); cv.morphologyEx(gray, bg, cv.MORPH_OPEN, kernel);
-  const corr = new cv.Mat(); cv.subtract(gray, bg, corr); cv.normalize(corr, corr, 0, 255, cv.NORM_MINMAX);
-
-  // local contrast
-  const clahe = new cv.CLAHE(2.0, new cv.Size(8,8));
-  const eq = new cv.Mat(); clahe.apply(corr, eq);
-
-  // keep tiny text
-  const smooth = new cv.Mat(); cv.bilateralFilter(eq, smooth, 7, 75, 75);
-
-  // auto canny
-  const th = autoCanny(smooth);
-  const edges = new cv.Mat(); cv.Canny(smooth, edges, th.lower, th.upper);
-
-  // sparse fallback: invert + adaptive binarize + canny
-  if (cv.countNonZero(edges) < edges.rows*edges.cols*0.01) {
-    const inv = new cv.Mat(); cv.bitwise_not(smooth, inv);
-    const ab = new cv.Mat(); cv.adaptiveThreshold(inv, ab, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 31, 5);
-    cv.Canny(ab, edges, 50, 150); inv.delete(); ab.delete();
-  }
-
-  gray.delete(); kernel.delete(); bg.delete(); corr.delete(); clahe.delete(); eq.delete(); smooth.delete();
-  return edges;
+function illumCorrectGray(srcRGBA){
+  const g=new cv.Mat(); cv.cvtColor(srcRGBA,g,cv.COLOR_RGBA2GRAY);
+  const k=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(31,31)); // try 25/31/35 if needed
+  const bg=new cv.Mat(); cv.morphologyEx(g,bg,cv.MORPH_OPEN,k);
+  const corr=new cv.Mat(); cv.subtract(g,bg,corr); cv.normalize(corr,corr,0,255,cv.NORM_MINMAX);
+  g.delete(); k.delete(); bg.delete();
+  return corr; // CV_8U 1ch
 }
-function quadFromHough(edges){
-  const lines = new cv.Mat();
-  cv.HoughLinesP(edges, lines, 1, Math.PI/180, 60, 80, 10);
-  if (lines.rows < 4) { lines.delete(); return null; }
-  const horiz=[], vert=[];
-  for (let i=0;i<lines.rows;i++){
-    const a = lines.intPtr(i,0); const x1=a[0],y1=a[1],x2=a[2],y2=a[3];
-    const ang = Math.atan2(y2-y1, x2-x1);
-    (Math.abs(Math.sin(ang)) < 0.5 ? horiz : vert).push({x1,y1,x2,y2});
+function edgesA(srcRGBA){
+  const corr = illumCorrectGray(srcRGBA);
+  const clahe = new cv.CLAHE(2.0,new cv.Size(8,8));
+  const eq = new cv.Mat(); clahe.apply(corr,eq);
+  const blur = new cv.Mat(); cv.bilateralFilter(eq,blur,7,75,75);
+  const t = autoCanny(blur);
+  const e = new cv.Mat(); cv.Canny(blur,e,t.lower,t.upper);
+  clahe.delete(); eq.delete(); blur.delete(); corr.delete();
+  return e;
+}
+function maskB(srcRGBA){
+  const corr = illumCorrectGray(srcRGBA);
+  const inv = new cv.Mat(); cv.bitwise_not(corr,inv);
+  const bin = new cv.Mat();
+  cv.adaptiveThreshold(inv,bin,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY,31,5);
+  const kClose=cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(9,9));
+  cv.morphologyEx(bin,bin,cv.MORPH_CLOSE,kClose);
+  const kOpen =cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(5,5));
+  cv.morphologyEx(bin,bin,cv.MORPH_OPEN,kOpen);
+  corr.delete(); inv.delete(); kClose.delete(); kOpen.delete();
+  return bin;
+}
+function hullQuad(cnt){
+  const hull = new cv.Mat();
+  cv.convexHull(cnt, hull, false, true); // return points
+  const peri = cv.arcLength(hull, true);
+  const approx = new cv.Mat();
+  cv.approxPolyDP(hull, approx, 0.02*peri, true); // 0.02–0.03 for pale scenes
+  let quad = null;
+  if (approx.rows >= 4){
+    const pts=[]; for(let j=0;j<approx.rows;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
+    const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
+    const tl=pts.reduce((a,b)=>sum(a)<sum(b)?a:b);
+    const br=pts.reduce((a,b)=>sum(a)>sum(b)?a:b);
+    const tr=pts.reduce((a,b)=>diff(a)>diff(b)?a:b);
+    const bl=pts.reduce((a,b)=>diff(a)<diff(b)?a:b);
+    quad=[tl,tr,br,bl];
   }
-  if (horiz.length<2 || vert.length<2) { lines.delete(); return null; }
-  const minX = Math.min(...vert.map(l=>Math.min(l.x1,l.x2)));
-  const maxX = Math.max(...vert.map(l=>Math.max(l.x1,l.x2)));
-  const minY = Math.min(...horiz.map(l=>Math.min(l.y1,l.y2)));
-  const maxY = Math.max(...horiz.map(l=>Math.max(l.y1,l.y2)));
-  lines.delete();
-  return [{x:minX,y:minY},{x:maxX,y:minY},{x:maxX,y:maxY},{x:minX,y:maxY}];
+  hull.delete(); approx.delete();
+  return quad;
 }
 function docBrightnessScore(srcRGBA, quad){
   const mask = new cv.Mat.zeros(srcRGBA.rows, srcRGBA.cols, cv.CV_8U);
@@ -188,45 +190,56 @@ function docBrightnessScore(srcRGBA, quad){
   return Math.abs(meanIn - meanOut);
 }
 
-// main detector
+// main detector (Route A + Route B + hull fallback)
 function findDocumentQuad(src){
-  const edges = edgesForLightBG(src);
-  const contours=new cv.MatVector(), hierarchy=new cv.Mat();
-  cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+  // Route A: edges
+  const eA = edgesA(src);
+  const csA=new cv.MatVector(), hA=new cv.Mat();
+  cv.findContours(eA, csA, hA, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+  let cands=[];
 
-  let polys = [];
-  for(let i=0;i<contours.size();i++){
-    const cnt=contours.get(i); const peri=cv.arcLength(cnt,true); const approx=new cv.Mat();
+  for(let i=0;i<csA.size();i++){
+    const cnt=csA.get(i);
+    const peri=cv.arcLength(cnt,true);
+    const approx=new cv.Mat();
     cv.approxPolyDP(cnt,approx,0.015*peri,true);
     if(approx.rows===4 && cv.isContourConvex(approx)){
       const area=cv.contourArea(approx);
-      const pts=[]; for(let j=0;j<4;j++){ pts.push({x:approx.intPtr(j,0)[0], y:approx.intPtr(j,0)[1]}); }
-      polys.push({area, pts});
+      const pts=[]; for(let j=0;j<4;j++){ const p=approx.intPtr(j,0); pts.push({x:p[0],y:p[1]}); }
+      cands.push({area, pts, src:'A'});
+    }else{
+      const quad=hullQuad(cnt);
+      if(quad){ cands.push({ area: cv.contourArea(cnt), pts: quad, src:'A-hull' }); }
     }
     approx.delete(); cnt.delete();
   }
-  hierarchy.delete(); edges.delete();
+  hA.delete(); eA.delete(); csA.delete();
 
-  polys.sort((a,b)=>b.area-a.area);
-  polys = polys.slice(0,3);
+  // Route B: adaptive mask
+  const mB = maskB(src);
+  const csB=new cv.MatVector(), hB=new cv.Mat();
+  cv.findContours(mB, csB, hB, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+  for(let i=0;i<csB.size();i++){
+    const cnt=csB.get(i);
+    const quad=hullQuad(cnt);
+    if(quad){ cands.push({ area: cv.contourArea(cnt), pts: quad, src:'B' }); }
+    cnt.delete();
+  }
+  hB.delete(); mB.delete(); csB.delete();
 
-  if (polys.length>0){
-    polys.forEach(p=>{ p.score = p.area + 500 * docBrightnessScore(src, p.pts); });
-    polys.sort((a,b)=>b.score-a.score);
-    let quad = polys[0].pts;
+  if(cands.length){
+    cands = cands.sort((a,b)=>b.area-a.area).slice(0,4);
+    cands.forEach(c => { c.score = c.area + 500 * docBrightnessScore(src, c.pts); });
+    cands.sort((a,b)=>b.score-a.score);
+    const q=cands[0].pts;
     const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
-    const tl=quad.reduce((a,b)=>sum(a)<sum(b)?a:b);
-    const br=quad.reduce((a,b)=>sum(a)>sum(b)?a:b);
-    const tr=quad.reduce((a,b)=>diff(a)>diff(b)?a:b);
-    const bl=quad.reduce((a,b)=>diff(a)<diff(b)?a:b);
+    const tl=q.reduce((a,b)=>sum(a)<sum(b)?a:b);
+    const br=q.reduce((a,b)=>sum(a)>sum(b)?a:b);
+    const tr=q.reduce((a,b)=>diff(a)>diff(b)?a:b);
+    const bl=q.reduce((a,b)=>diff(a)<diff(b)?a:b);
     return [tl,tr,br,bl];
   }
-
-  // fallback: Hough rectangle
-  const edges2 = edgesForLightBG(src);
-  const q = quadFromHough(edges2);
-  edges2.delete();
-  return q; // may be null
+  return null; // no candidate
 }
 
 function isDocCandidate(quad,imgW,imgH){
@@ -235,11 +248,16 @@ function isDocCandidate(quad,imgW,imgH){
   const wBot=Math.hypot(quad[2].x-quad[3].x,quad[2].y-quad[3].y);
   const hLeft=Math.hypot(quad[3].x-quad[0].x,quad[3].y-quad[0].y);
   const hRight=Math.hypot(quad[2].x-quad[1].x,quad[2].y-quad[1].y);
-  const w=Math.max(wTop,wBot), h=Math.max(hLeft,hRight); const ar=w/Math.max(1,h); const hFrac=h/imgH;
-  if(hFrac<0.55 && areaRatio<0.20) return {ok:false,reason:'Move closer'};
-  if(hFrac>=0.55 && areaRatio<0.12) return {ok:false,reason:'Move closer'};
-  if(ar<0.35 || ar>2.2) return {ok:false,reason:'Adjust angle'};
-  const inner={x0:imgW*0.12,y0:imgH*0.12,x1:imgW*0.88,y1:imgH*0.88};
+  const w=Math.max(wTop,wBot), h=Math.max(hLeft,hRight);
+  const ar=w/Math.max(1,h);
+  const hFrac=h/imgH;
+
+  // Relaxed for tall receipts
+  if(hFrac < 0.45 && areaRatio < 0.16) return {ok:false,reason:'Move closer'};
+  if(hFrac >= 0.45 && areaRatio < 0.10) return {ok:false,reason:'Move closer'};
+  if(ar < 0.30 || ar > 2.6) return {ok:false,reason:'Adjust angle'};
+
+  const inner={x0:imgW*0.10,y0:imgH*0.10,x1:imgW*0.90,y1:imgH*0.90};
   const centered=quad.some(p=>p.x>=inner.x0&&p.x<=inner.x1&&p.y>=inner.y0&&p.y<=inner.y1);
   if(!centered) return {ok:false,reason:'Center document'};
   return {ok:true,reason:'Hold steady…'};
@@ -258,7 +276,8 @@ function loop(){
   detCanvas.width=dw; detCanvas.height=dh;
   detCtx.drawImage(els.cam,0,0,dw,dh);
   let src=cv.imread(detCanvas);
-  const quad=findDocumentQuad(src); const imgW=dw, imgH=dh;
+  const quad=findDocumentQuad(src);
+  const imgW=dw, imgH=dh;
 
   if(quad){
     const cand=isDocCandidate(quad,imgW,imgH);
@@ -272,7 +291,7 @@ function loop(){
       }
     }
 
-    // ****** FIX: map detection → video pixels before overlay mapping ******
+    // map detection → video → overlay
     const overlayQuad = videoToOverlayPoints(
       smoothQuad.map(p => ({ x: p.x * detScale.sx, y: p.y * detScale.sy }))
     );
