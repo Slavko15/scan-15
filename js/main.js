@@ -8,13 +8,7 @@ import {
   capCornerStep,
 } from './utils.js';
 
-import {
-  findDocumentQuad,
-  isDocCandidate,
-  enhanceAuto,
-  removeShadow,
-  superRes2x,
-} from './detector.js';
+import { findDocumentQuad, enhanceAuto, removeShadow, superRes2x } from './detector.js';
 
 // ------- Elements -------
 const els = {
