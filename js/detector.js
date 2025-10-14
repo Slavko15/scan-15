@@ -202,13 +202,12 @@ function detectSimple(srcRGBA) {
     hierarchy = new cv.Mat();
     cv.findContours(thresh, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
     
-    // Find the largest contour (must be at least 5% of image area to be valid)
-    const minArea = srcRGBA.rows * srcRGBA.cols * 0.05;
+    // Find the largest contour (no minimum area - matches opencvjs-document-scanner)
     let maxArea = 0;
     let maxContourIndex = -1;
     for (let i = 0; i < contours.size(); i++) {
       const contourArea = cv.contourArea(contours.get(i));
-      if (contourArea > maxArea && contourArea > minArea) {
+      if (contourArea > maxArea) {
         maxArea = contourArea;
         maxContourIndex = i;
       }
@@ -249,16 +248,50 @@ function detectSimple(srcRGBA) {
  * Returns quad in [TL, TR, BR, BL] order
  */
 export function findDocumentQuad(srcRGBA) {
-  const candidates = [];
+  // ============================================================================
+  // OPTIMIZATION: Using ONLY the simple detection route (matching opencvjs-document-scanner)
+  // This improves detection accuracy and performance by avoiding competing strategies.
+  // Other routes (A, B, C, D) are commented out below but can be re-enabled if needed.
+  // ============================================================================
   
   // --- PRIMARY ROUTE: Simple detection (most reliable) ---
   // Based on reference implementation: simpler is often better
+  // This matches the working opencvjs-document-scanner approach
+  try {
+    const simpleQuad = detectSimple(srcRGBA);
+    if (simpleQuad && simpleQuad.every(p => p !== null)) {
+      // Normalize quad to [TL, TR, BR, BL] order
+      const sum = p => p.x + p.y, diff = p => p.x - p.y;
+      const tl = simpleQuad.reduce((a, b) => sum(a) < sum(b) ? a : b);
+      const br = simpleQuad.reduce((a, b) => sum(a) > sum(b) ? a : b);
+      const tr = simpleQuad.reduce((a, b) => diff(a) > diff(b) ? a : b);
+      const bl = simpleQuad.reduce((a, b) => diff(a) < diff(b) ? a : b);
+      return [tl, tr, br, bl];
+    }
+  } catch (e) {
+    console.warn('Simple detection failed:', e);
+  }
+
+  /* ============================================================================
+   * DISABLED ROUTES (kept for reference, can be re-enabled if needed)
+   * ============================================================================
+   * 
+   * These routes add complexity and can compete with the simple detection,
+   * leading to less reliable results. They are commented out to improve
+   * detection accuracy and match the opencvjs-document-scanner behavior.
+   * 
+   * To re-enable: uncomment the code below and restore the candidates array.
+   * ============================================================================
+
+  const candidates = [];
+  
+  // Simple route would add to candidates here
   try {
     const simpleQuad = detectSimple(srcRGBA);
     if (simpleQuad && simpleQuad.every(p => p !== null)) {
       candidates.push({ area: polyArea(simpleQuad), pts: simpleQuad, src: "simple" });
     }
-  } catch (e) { /* ignore */ }
+  } catch (e) { }
 
   // --- ROUTE A: Canny + hulls (baseline edges) ---
   try {
@@ -281,7 +314,7 @@ export function findDocumentQuad(srcRGBA) {
       approx.delete(); cnt.delete();
     }
     eA.delete(); csA.delete(); hA.delete();
-  } catch (e) { /* ignore */ }
+  } catch (e) { }
 
   // --- ROUTE B: polarity mask (Lab preferred, gray fallback) ---
   try {
@@ -297,7 +330,7 @@ export function findDocumentQuad(srcRGBA) {
     if (qb) candidates.push({ area: polyArea(qb), pts: qb, src: "B-bright" });
     if (qd) candidates.push({ area: polyArea(qd), pts: qd, src: "B-dark" });
     masks.bright.delete(); masks.dark.delete();
-  } catch (e) { /* ignore */ }
+  } catch (e) { }
 
   // --- ROUTE C: Scharr backup ---
   try {
@@ -311,7 +344,7 @@ export function findDocumentQuad(srcRGBA) {
       cnt.delete();
     }
     eC.delete(); csC.delete(); hC.delete();
-  } catch (e) { /* ignore */ }
+  } catch (e) { }
 
   // --- Pick best candidate ---
   if (candidates.length) {
@@ -325,7 +358,7 @@ export function findDocumentQuad(srcRGBA) {
     return [tl, tr, br, bl];
   }
 
-  // --- GUARANTEED FALLBACK: grayscale Otsu blob ---
+  // --- ROUTE D: FALLBACK Otsu with illumination correction ---
   try {
     const g = illumCorrectGray(srcRGBA);
     const bin = new cv.Mat(); cv.threshold(g, bin, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
@@ -343,9 +376,13 @@ export function findDocumentQuad(srcRGBA) {
       const bl = q.reduce((a, b) => diff(a) < diff(b) ? a : b);
       return [tl, tr, br, bl];
     }
-  } catch { /* continue */ }
+  } catch { }
+
+  * END OF DISABLED ROUTES
+  * ============================================================================ */
 
   // --- LAST RESORT: centered 70% box ---
+  // Only used if simple detection completely fails
   const W = srcRGBA.cols, H = srcRGBA.rows, s = 0.7;
   const w = Math.round(W * s), h = Math.round(H * s);
   const x = Math.round((W - w) / 2), y = Math.round((H - h) / 2);
