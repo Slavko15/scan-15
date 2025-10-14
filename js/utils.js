@@ -134,7 +134,7 @@ export function getVisibleVideoRect(videoEl, containerEl) {
 }
 
 // ---- Overlay drawing ----
-export function drawOverlay(overlayEl, quad, stableCount, editMode = false, activeCorner = -1){
+export function drawOverlay(overlayEl, quad, stableCount, editMode = false, activeCorner = -1, visibleBounds = null){
   const ctx = overlayEl.getContext('2d');
   // Use device pixel ratio for crisp rendering on high-DPI displays
   const dpr = window.devicePixelRatio || 1;
@@ -157,6 +157,21 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   
   // Apply DPR scaling for coordinate transformation
   ctx.scale(dpr, dpr);
+  
+  // In edit mode, draw a subtle frame showing the visible video bounds
+  // This helps users understand where corners can be positioned
+  if (editMode && visibleBounds) {
+    ctx.strokeStyle = 'rgba(72, 255, 140, 0.15)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([10, 5]);
+    ctx.strokeRect(
+      visibleBounds.offsetX,
+      visibleBounds.offsetY,
+      visibleBounds.width,
+      visibleBounds.height
+    );
+    ctx.setLineDash([]);
+  }
 
   if (!quad){
     // Draw guide frame when no document detected

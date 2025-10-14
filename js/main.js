@@ -95,6 +95,7 @@ let isDragging = false;
 let resizeDebounceTimer = null;
 let lastVideoWidth = 0;
 let lastVideoHeight = 0;
+let visibleVideoBounds = null; // Cache visible video rectangle for edit mode constraints
 
 // filter UI
 let filterMode = 'gray'; // Default to grayscale
@@ -595,8 +596,41 @@ function enterEditMode() {
   editMode = true;
   detectorRunning = false; // Pause detection while editing
   
+  // Calculate and cache visible video bounds for constraining corners
+  visibleVideoBounds = getVisibleVideoRect(els.cam, els.overlay);
+  if (!visibleVideoBounds) {
+    console.error('❌ Could not calculate visible video bounds');
+    editMode = false;
+    detectorRunning = true;
+    return;
+  }
+  console.log('📐 Visible video bounds:', visibleVideoBounds);
+  
   // Convert original quad to overlay coordinates for editing
   editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
+  
+  // Validate that all corners are within reasonable bounds
+  // If any corner is outside visible area, clamp it to visible bounds with margin
+  const margin = 10; // Small margin from edge
+  let clampedCount = 0;
+  editQuad = editQuad.map((p, idx) => {
+    const origX = p.x, origY = p.y;
+    const clampedX = Math.max(visibleVideoBounds.offsetX + margin, 
+                Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x));
+    const clampedY = Math.max(visibleVideoBounds.offsetY + margin, 
+                Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y));
+    
+    if (origX !== clampedX || origY !== clampedY) {
+      clampedCount++;
+      console.log(`📍 Corner ${idx + 1} was at edge - adjusted from (${origX.toFixed(1)}, ${origY.toFixed(1)}) to (${clampedX.toFixed(1)}, ${clampedY.toFixed(1)})`);
+    }
+    
+    return { x: clampedX, y: clampedY };
+  });
+  
+  if (clampedCount > 0) {
+    console.log(`⚠️  ${clampedCount} corner(s) were near/beyond edges and have been adjusted to visible area`);
+  }
   
   // Display frozen original frame instead of live camera
   // This ensures edit dots align perfectly with the captured document
@@ -688,12 +722,12 @@ function enterEditMode() {
   }
   
   // Redraw overlay in edit mode
-  drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+  drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
   
   // Start animation loop for edit mode to show pulsing handles
   function editModeLoop() {
     if (!editMode || !editQuad) return;
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
     requestAnimationFrame(editModeLoop);
   }
   requestAnimationFrame(editModeLoop);
@@ -800,6 +834,7 @@ function exitEditMode(apply = false) {
   }
   
   editQuad = null;
+  visibleVideoBounds = null; // Clear cached bounds
   detectorRunning = true; // Resume detection
   requestAnimationFrame(loop);
 }
@@ -838,7 +873,7 @@ function handlePointerStart(e) {
   
   if (activeCorner >= 0) {
     isDragging = true;
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
     const cornerNames = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
     els.status.textContent = `Adjusting ${cornerNames[activeCorner]} corner`;
   }
@@ -865,14 +900,31 @@ function handlePointerMove(e) {
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // Constrain to overlay bounds with a small margin
-  const margin = 5;
-  editQuad[activeCorner] = {
-    x: Math.max(margin, Math.min(rect.width - margin, x)),
-    y: Math.max(margin, Math.min(rect.height - margin, y))
-  };
+  // Constrain to VISIBLE VIDEO bounds (not full overlay) to prevent stuck corners in letterbox areas
+  // This ensures corners stay within the actual video content area, excluding black bars
+  const margin = 10; // Small margin from edge for better UX
   
-  drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+  if (visibleVideoBounds) {
+    // Calculate bounds of the visible video area
+    const minX = visibleVideoBounds.offsetX + margin;
+    const maxX = visibleVideoBounds.offsetX + visibleVideoBounds.width - margin;
+    const minY = visibleVideoBounds.offsetY + margin;
+    const maxY = visibleVideoBounds.offsetY + visibleVideoBounds.height - margin;
+    
+    // Clamp corner position to visible video area
+    editQuad[activeCorner] = {
+      x: Math.max(minX, Math.min(maxX, x)),
+      y: Math.max(minY, Math.min(maxY, y))
+    };
+  } else {
+    // Fallback to full overlay bounds if visible bounds not available
+    editQuad[activeCorner] = {
+      x: Math.max(margin, Math.min(rect.width - margin, x)),
+      y: Math.max(margin, Math.min(rect.height - margin, y))
+    };
+  }
+  
+  drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
 }
 
 function handlePointerEnd(e) {
@@ -888,7 +940,7 @@ function handlePointerEnd(e) {
   activeCorner = -1;
   
   if (editQuad) {
-    drawOverlay(els.overlay, editQuad, 0, true, -1);
+    drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds);
     if (wasActive) {
       els.status.textContent = 'Drag green corners to adjust, then tap Apply';
     }
@@ -1052,10 +1104,26 @@ function wire(){
     resizeDebounceTimer = setTimeout(() => {
       updateOverlayDimensions();
       
-      // If in edit mode, recalculate edit quad positions
+      // If in edit mode, recalculate edit quad positions and visible bounds
       if (editMode && editQuad && originalQuad) {
+        // Recalculate visible video bounds after resize
+        visibleVideoBounds = getVisibleVideoRect(els.cam, els.overlay);
+        
+        // Recalculate quad positions with new dimensions
         editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
-        drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+        
+        // Re-clamp corners to new visible bounds
+        if (visibleVideoBounds) {
+          const margin = 10;
+          editQuad = editQuad.map(p => ({
+            x: Math.max(visibleVideoBounds.offsetX + margin, 
+                        Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x)),
+            y: Math.max(visibleVideoBounds.offsetY + margin, 
+                        Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y))
+          }));
+        }
+        
+        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
       } else {
         const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
         if (q) {
@@ -1071,8 +1139,24 @@ function wire(){
     setTimeout(() => {
       updateOverlayDimensions();
       if (editMode && editQuad && originalQuad) {
+        // Recalculate visible video bounds after orientation change
+        visibleVideoBounds = getVisibleVideoRect(els.cam, els.overlay);
+        
+        // Recalculate quad positions
         editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
-        drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+        
+        // Re-clamp corners to new visible bounds
+        if (visibleVideoBounds) {
+          const margin = 10;
+          editQuad = editQuad.map(p => ({
+            x: Math.max(visibleVideoBounds.offsetX + margin, 
+                        Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x)),
+            y: Math.max(visibleVideoBounds.offsetY + margin, 
+                        Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y))
+          }));
+        }
+        
+        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
       }
     }, 300); // iOS needs a bit more delay
   });
