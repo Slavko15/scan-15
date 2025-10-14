@@ -585,6 +585,7 @@ function enterEditMode() {
   els.overlay.style.pointerEvents = 'auto';
   els.overlay.classList.add('edit-mode');
   document.querySelector('.cam-wrap')?.classList.add('editing');
+  els.sheet?.classList.add('editing'); // Add editing class to sheet for proper z-index
   els.btnAdjust.hidden = true;
   els.btnApply.hidden = false;
   els.btnCancel.hidden = false;
@@ -649,6 +650,7 @@ function exitEditMode(apply = false) {
   els.overlay.style.pointerEvents = 'none';
   els.overlay.classList.remove('edit-mode');
   document.querySelector('.cam-wrap')?.classList.remove('editing');
+  els.sheet?.classList.remove('editing'); // Remove editing class from sheet
   // Only show Adjust button if we have a valid quad
   if (els.btnAdjust) {
     els.btnAdjust.hidden = !originalQuad;
