@@ -589,13 +589,35 @@ function enterEditMode() {
   els.btnApply.hidden = false;
   els.btnCancel.hidden = false;
   
-  // Hide sheet completely for better visibility - no overlap
+  // Hide preview content but keep action buttons visible
+  if (els.preview) {
+    els.preview.style.opacity = '0';
+    els.preview.style.pointerEvents = 'none';
+  }
+  if (els.emptyPreview) {
+    els.emptyPreview.style.display = 'none';
+  }
+  // Hide filters and OCR during edit
+  if (els.filterMenu?.parentElement) {
+    els.filterMenu.parentElement.style.display = 'none';
+  }
+  if (els.optionsMenu?.parentElement) {
+    els.optionsMenu.parentElement.style.display = 'none';
+  }
+  if (els.ocrText) {
+    els.ocrText.style.display = 'none';
+  }
+  // Dim the sheet backdrop to focus on camera
   if (els.sheet) {
-    els.sheet.style.display = 'none';
+    els.sheet.style.background = 'rgba(0, 0, 0, 0.3)';
   }
   if (els.backdrop) {
-    els.backdrop.style.display = 'none';
+    els.backdrop.style.opacity = '0.3';
   }
+  
+  // Hide non-edit action buttons
+  if (els.btnRetake) els.btnRetake.style.display = 'none';
+  if (els.btnSave) els.btnSave.style.display = 'none';
   
   // Show helpful callout with instructions
   if (els.callout && els.calloutText) {
@@ -627,7 +649,10 @@ function exitEditMode(apply = false) {
   els.overlay.style.pointerEvents = 'none';
   els.overlay.classList.remove('edit-mode');
   document.querySelector('.cam-wrap')?.classList.remove('editing');
-  els.btnAdjust.hidden = false;
+  // Only show Adjust button if we have a valid quad
+  if (els.btnAdjust) {
+    els.btnAdjust.hidden = !originalQuad;
+  }
   els.btnApply.hidden = true;
   els.btnCancel.hidden = true;
   
@@ -637,13 +662,33 @@ function exitEditMode(apply = false) {
     els.callout.hidden = true;
   }
   
-  // Restore sheet visibility
+  // Restore preview and UI elements
+  if (els.preview) {
+    els.preview.style.opacity = '';
+    els.preview.style.pointerEvents = '';
+  }
+  if (els.emptyPreview) {
+    els.emptyPreview.style.display = '';
+  }
+  if (els.filterMenu?.parentElement) {
+    els.filterMenu.parentElement.style.display = '';
+  }
+  if (els.optionsMenu?.parentElement) {
+    els.optionsMenu.parentElement.style.display = '';
+  }
+  if (els.ocrText) {
+    els.ocrText.style.display = '';
+  }
   if (els.sheet) {
-    els.sheet.style.display = '';
+    els.sheet.style.background = '';
   }
   if (els.backdrop) {
-    els.backdrop.style.display = '';
+    els.backdrop.style.opacity = '';
   }
+  
+  // Restore action buttons
+  if (els.btnRetake) els.btnRetake.style.display = '';
+  if (els.btnSave) els.btnSave.style.display = '';
   
   if (apply && editQuad) {
     // Convert edited overlay quad back to video coordinates

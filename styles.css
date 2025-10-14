@@ -458,6 +458,16 @@ textarea#ocrText:placeholder-shown:not(:focus){
   font-weight: 700;
   letter-spacing: 0.3px;
   box-shadow: 0 2px 8px rgba(72, 255, 140, 0.3);
+  animation: pulseGlow 2s ease-in-out infinite;
+}
+
+@keyframes pulseGlow {
+  0%, 100% { 
+    box-shadow: 0 2px 8px rgba(72, 255, 140, 0.3);
+  }
+  50% { 
+    box-shadow: 0 2px 12px rgba(72, 255, 140, 0.5), 0 0 20px rgba(72, 255, 140, 0.2);
+  }
 }
 
 .sheet .actions #btnCancel {
@@ -468,6 +478,20 @@ textarea#ocrText:placeholder-shown:not(:focus){
 .sheet .actions #btnCancel:hover {
   background: #2a1a1a;
   border-color: #ff4d4d;
+}
+
+/* Ensure actions are visible and prominent during edit mode */
+.sheet .actions {
+  pointer-events: auto; /* Always allow interaction with action buttons */
+}
+
+/* Enhanced visibility when camera is in edit mode */
+body .cam-wrap.editing {
+  z-index: 18; /* Bring camera view forward */
+}
+
+body .sheet .actions {
+  z-index: 19; /* Keep action buttons above camera */
 }
 
 /* ===== OpenCV loader overlay ===== */
