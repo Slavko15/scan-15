@@ -550,7 +550,7 @@ function updateOverlayDimensions() {
 
 // Handle pointer events for corner dragging
 function handlePointerStart(e) {
-  if (!editMode) return;
+  if (!editMode || !editQuad) return;
   
   e.preventDefault();
   e.stopPropagation();
@@ -571,7 +571,7 @@ function handlePointerStart(e) {
 }
 
 function handlePointerMove(e) {
-  if (!editMode) return;
+  if (!editMode || !editQuad) return;
   
   // Update cursor if hovering over a corner (mouse only)
   if (!isDragging && !e.touches) {
@@ -602,7 +602,7 @@ function handlePointerMove(e) {
 }
 
 function handlePointerEnd(e) {
-  if (!editMode) return;
+  if (!editMode || !editQuad) return;
   
   if (isDragging) {
     e.preventDefault();
@@ -722,6 +722,9 @@ function boot(){
     
     // Initialize overlay dimensions
     updateOverlayDimensions();
+    
+    // Ensure overlay is non-interactive initially
+    els.overlay.style.pointerEvents = 'none';
 
     detectorRunning = true;
     requestAnimationFrame(loop);
