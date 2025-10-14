@@ -671,14 +671,20 @@ function enterEditMode() {
     console.log('✅ Cancel button shown');
   }
   
-  // Hide preview content but keep action buttons visible
+  // Make sheet completely transparent in edit mode - only keep buttons visible
+  if (els.sheet) {
+    els.sheet.style.background = 'transparent';
+    els.sheet.style.pointerEvents = 'none'; // Allow clicking through sheet to camera
+  }
+  
+  // Hide all preview content
   if (els.preview) {
-    els.preview.style.opacity = '0';
-    els.preview.style.pointerEvents = 'none';
+    els.preview.style.display = 'none';
   }
   if (els.emptyPreview) {
     els.emptyPreview.style.display = 'none';
   }
+  
   // Hide filters and OCR during edit
   if (els.filterMenu?.parentElement) {
     els.filterMenu.parentElement.style.display = 'none';
@@ -689,12 +695,14 @@ function enterEditMode() {
   if (els.ocrText) {
     els.ocrText.style.display = 'none';
   }
-  // Dim the sheet backdrop to focus on camera
-  if (els.sheet) {
-    els.sheet.style.background = 'rgba(0, 0, 0, 0.3)';
-  }
+  
+  // Full-screen black dimmer backdrop
   if (els.backdrop) {
-    els.backdrop.style.opacity = '0.3';
+    els.backdrop.hidden = false;
+    els.backdrop.style.opacity = '1';
+    els.backdrop.style.background = 'rgba(0, 0, 0, 0.7)'; // Darker full-screen dimmer
+    els.backdrop.style.pointerEvents = 'none'; // Allow clicking through to camera
+    els.backdrop.style.zIndex = '16'; // Above sheet, below overlay and buttons
   }
   
   // Hide non-edit action buttons
@@ -707,11 +715,14 @@ function enterEditMode() {
     els.btnSave.style.display = 'none';
   }
   
-  // Ensure actions container is visible
+  // Make actions container float and remain interactive
   const actionsDiv = document.querySelector('.sheet .actions');
   if (actionsDiv) {
     actionsDiv.style.display = 'flex';
     actionsDiv.style.visibility = 'visible';
+    actionsDiv.style.pointerEvents = 'auto'; // Keep buttons clickable
+    actionsDiv.style.position = 'fixed'; // Float over everything
+    actionsDiv.style.zIndex = '20'; // Above all other elements
   }
   
   // Show helpful callout with instructions
@@ -775,9 +786,13 @@ function exitEditMode(apply = false) {
   }
   
   // Restore preview and UI elements
+  if (els.sheet) {
+    els.sheet.style.background = '';
+    els.sheet.style.pointerEvents = '';
+  }
+  
   if (els.preview) {
-    els.preview.style.opacity = '';
-    els.preview.style.pointerEvents = '';
+    els.preview.style.display = '';
   }
   if (els.emptyPreview) {
     els.emptyPreview.style.display = '';
@@ -791,11 +806,11 @@ function exitEditMode(apply = false) {
   if (els.ocrText) {
     els.ocrText.style.display = '';
   }
-  if (els.sheet) {
-    els.sheet.style.background = '';
-  }
   if (els.backdrop) {
     els.backdrop.style.opacity = '';
+    els.backdrop.style.background = '';
+    els.backdrop.style.pointerEvents = '';
+    els.backdrop.style.zIndex = '';
   }
   
   // Restore action buttons
@@ -813,6 +828,9 @@ function exitEditMode(apply = false) {
   if (actionsDiv) {
     actionsDiv.style.display = '';
     actionsDiv.style.visibility = '';
+    actionsDiv.style.pointerEvents = '';
+    actionsDiv.style.position = '';
+    actionsDiv.style.zIndex = '';
   }
   
   if (apply && editQuad) {
