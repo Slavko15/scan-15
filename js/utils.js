@@ -142,13 +142,21 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   const w = rect.width;
   const h = rect.height;
   
-  overlayEl.width = w * dpr;
-  overlayEl.height = h * dpr;
-  overlayEl.style.width = w + 'px';
-  overlayEl.style.height = h + 'px';
+  // Only resize canvas if dimensions have changed to avoid unnecessary resets
+  const needsResize = overlayEl.width !== w * dpr || overlayEl.height !== h * dpr;
+  if (needsResize) {
+    overlayEl.width = w * dpr;
+    overlayEl.height = h * dpr;
+    overlayEl.style.width = w + 'px';
+    overlayEl.style.height = h + 'px';
+  }
   
+  // Clear the canvas (must be done before scaling)
+  ctx.setTransform(1, 0, 0, 1, 0, 0); // Reset transform
+  ctx.clearRect(0, 0, overlayEl.width, overlayEl.height);
+  
+  // Apply DPR scaling for coordinate transformation
   ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, w, h);
 
   if (!quad){
     ctx.strokeStyle = 'rgba(255,255,255,.25)';

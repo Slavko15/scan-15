@@ -424,10 +424,16 @@ function updateOverlayDimensions() {
   const rect = els.overlay.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   
-  els.overlay.width = rect.width * dpr;
-  els.overlay.height = rect.height * dpr;
-  els.overlay.style.width = rect.width + 'px';
-  els.overlay.style.height = rect.height + 'px';
+  // Only update if dimensions actually changed to prevent unnecessary canvas resets
+  const newWidth = rect.width * dpr;
+  const newHeight = rect.height * dpr;
+  
+  if (els.overlay.width !== newWidth || els.overlay.height !== newHeight) {
+    els.overlay.width = newWidth;
+    els.overlay.height = newHeight;
+    els.overlay.style.width = rect.width + 'px';
+    els.overlay.style.height = rect.height + 'px';
+  }
 }
 
 // Handle pointer events for corner dragging
