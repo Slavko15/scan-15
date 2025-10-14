@@ -737,6 +737,11 @@ function wire(){
   els.btnFilter?.addEventListener('click', (e)=>{
     e.stopPropagation();
     const isHidden = els.filterMenu.hidden;
+    // Close options menu when opening filter menu
+    if(isHidden && els.optionsMenu) {
+      els.optionsMenu.hidden = true;
+      if(els.btnOptions) els.btnOptions.textContent = 'Options ▾';
+    }
     els.filterMenu.hidden = !isHidden;
     // Update arrow in button text
     const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
@@ -763,6 +768,12 @@ function wire(){
   els.btnOptions?.addEventListener('click', (e)=>{
     e.stopPropagation();
     const isHidden = els.optionsMenu.hidden;
+    // Close filter menu when opening options menu
+    if(isHidden && els.filterMenu) {
+      els.filterMenu.hidden = true;
+      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
+      if(els.btnFilter) els.btnFilter.textContent = `Filter: ${currentFilter} ▾`;
+    }
     els.optionsMenu.hidden = !isHidden;
     if(!isHidden){
       els.btnOptions.textContent = 'Options ▾';
