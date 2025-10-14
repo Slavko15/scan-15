@@ -211,27 +211,42 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   quad.forEach((p, i) => {
     ctx.beginPath();
     const isActive = editMode && i === activeCorner;
-    const radius = editMode ? (isActive ? 14 : 11) : 6;
+    const radius = editMode ? (isActive ? 18 : 15) : 6;
     
     if (editMode) {
       // Draw larger, more visible handles in edit mode
+      // Outer glow for better visibility
+      ctx.shadowColor = isActive ? 'rgba(255, 255, 255, 0.8)' : 'rgba(72, 255, 140, 0.6)';
+      ctx.shadowBlur = 12;
       ctx.fillStyle = isActive ? '#fff' : '#48ff8c';
       ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
       ctx.fill();
       
-      // Add border for better visibility
+      // Reset shadow
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      
+      // Add thick border for better visibility
       ctx.strokeStyle = '#000';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 3;
       ctx.stroke();
       
       // Add inner ring for active corner
       if (isActive) {
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius - 4, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, radius - 5, 0, Math.PI * 2);
         ctx.strokeStyle = '#48ff8c';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.5;
         ctx.stroke();
       }
+      
+      // Draw corner number label for better UX
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = '#000';
+      ctx.font = 'bold 11px system-ui';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText((i + 1).toString(), p.x, p.y);
     } else {
       // Regular detection mode - draw with shadow for visibility
       ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
@@ -251,7 +266,7 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
 }
 
 // Helper to find which corner is being touched/clicked
-export function findNearestCorner(quad, x, y, threshold = 40) {
+export function findNearestCorner(quad, x, y, threshold = 60) {
   let nearest = -1;
   let minDist = threshold;
   
