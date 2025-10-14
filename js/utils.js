@@ -134,7 +134,7 @@ export function getVisibleVideoRect(videoEl, containerEl) {
 }
 
 // ---- Overlay drawing ----
-export function drawOverlay(overlayEl, quad, stableCount, editMode = false, activeCorner = -1, visibleBounds = null){
+export function drawOverlay(overlayEl, quad, stableCount, editMode = false, activeCorner = -1, visibleBounds = null, activeEdge = -1){
   const ctx = overlayEl.getContext('2d');
   // Use device pixel ratio for crisp rendering on high-DPI displays
   const dpr = window.devicePixelRatio || 1;
@@ -205,24 +205,58 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   }
   
   // Draw quad outline with enhanced visibility
-  ctx.lineWidth = editMode ? 4 : 3;
-  ctx.strokeStyle = editMode ? '#48ff8c' : (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
-  
-  // Add shadow for better visibility on any background
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 0;
-  
-  ctx.beginPath();
-  ctx.moveTo(quad[0].x, quad[0].y);
-  for (let i=1;i<4;i++) ctx.lineTo(quad[i].x, quad[i].y);
-  ctx.closePath();
-  ctx.stroke();
-  
-  // Reset shadow
-  ctx.shadowColor = 'transparent';
-  ctx.shadowBlur = 0;
+  // In edit mode with active edge, draw edges individually to highlight the active one
+  if (editMode && activeEdge >= 0) {
+    // Draw all edges
+    for (let i = 0; i < 4; i++) {
+      const p1 = quad[i];
+      const p2 = quad[(i + 1) % 4];
+      const isActive = i === activeEdge;
+      
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      
+      // Highlight active edge
+      ctx.lineWidth = isActive ? 6 : 4;
+      ctx.strokeStyle = isActive ? '#fff' : '#48ff8c';
+      
+      // Shadow for active edge
+      if (isActive) {
+        ctx.shadowColor = 'rgba(255, 255, 255, 0.8)';
+        ctx.shadowBlur = 8;
+      } else {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+        ctx.shadowBlur = 4;
+      }
+      
+      ctx.stroke();
+    }
+    
+    // Reset shadow
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+  } else {
+    // Draw normal quad outline
+    ctx.lineWidth = editMode ? 4 : 3;
+    ctx.strokeStyle = editMode ? '#48ff8c' : (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
+    
+    // Add shadow for better visibility on any background
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    
+    ctx.beginPath();
+    ctx.moveTo(quad[0].x, quad[0].y);
+    for (let i=1;i<4;i++) ctx.lineTo(quad[i].x, quad[i].y);
+    ctx.closePath();
+    ctx.stroke();
+    
+    // Reset shadow
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+  }
 
   // Draw corner handles with enhanced visibility
   quad.forEach((p, i) => {
@@ -302,4 +336,53 @@ export function findNearestCorner(quad, x, y, threshold = 60) {
   });
   
   return nearest;
+}
+
+// Helper to find which edge is being touched/clicked
+// Returns edge index (0-3) where edge i connects corner i to corner (i+1)%4
+// Edge 0: corner 0 -> 1 (top)
+// Edge 1: corner 1 -> 2 (right)
+// Edge 2: corner 2 -> 3 (bottom)
+// Edge 3: corner 3 -> 0 (left)
+export function findNearestEdge(quad, x, y, threshold = 30) {
+  let nearest = -1;
+  let minDist = threshold;
+  
+  for (let i = 0; i < 4; i++) {
+    const p1 = quad[i];
+    const p2 = quad[(i + 1) % 4];
+    
+    // Calculate distance from point to line segment
+    const dist = distanceToLineSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    
+    if (dist < minDist) {
+      minDist = dist;
+      nearest = i;
+    }
+  }
+  
+  return nearest;
+}
+
+// Calculate perpendicular distance from point (px, py) to line segment (x1, y1) - (x2, y2)
+function distanceToLineSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lengthSquared = dx * dx + dy * dy;
+  
+  if (lengthSquared === 0) {
+    // Line segment is actually a point
+    return Math.hypot(px - x1, py - y1);
+  }
+  
+  // Calculate projection of point onto line segment (clamped to [0, 1])
+  let t = ((px - x1) * dx + (py - y1) * dy) / lengthSquared;
+  t = Math.max(0, Math.min(1, t));
+  
+  // Find closest point on segment
+  const closestX = x1 + t * dx;
+  const closestY = y1 + t * dy;
+  
+  // Return distance to closest point
+  return Math.hypot(px - closestX, py - closestY);
 }

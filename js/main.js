@@ -7,6 +7,7 @@ import {
   iouBox,
   capCornerStep,
   findNearestCorner,
+  findNearestEdge,
   getVisibleVideoRect,
 } from './utils.js';
 
@@ -91,7 +92,10 @@ let editQuad = null; // Quad in overlay coordinates for editing
 let originalQuad = null; // Quad in video coordinates before editing
 let originalFrameCanvas = null; // Original uncropped frame for edit mode display
 let activeCorner = -1;
+let activeEdge = -1; // Currently selected edge (0-3)
 let isDragging = false;
+let isDraggingEdge = false; // True when dragging an edge
+let edgeDragStart = null; // Store initial position when starting edge drag
 let resizeDebounceTimer = null;
 let lastVideoWidth = 0;
 let lastVideoHeight = 0;
@@ -269,7 +273,7 @@ if (window.__debugMasks){
     );
     // Don't update overlay if in edit mode
     if (!editMode) {
-      drawOverlay(els.overlay, overlayQuad, stableCount, false, -1);
+      drawOverlay(els.overlay, overlayQuad, stableCount, false, -1, null, -1);
     }
 
     const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
@@ -300,7 +304,7 @@ if (window.__debugMasks){
     }
   } else {
     if (!editMode) {
-      drawOverlay(els.overlay, null, 0, false, -1);
+      drawOverlay(els.overlay, null, 0, false, -1, null, -1);
     }
     stableCount = 0; lastQuad = null; smoothQuad = null; lockActive = false; lockFrames = 0;
     if(els.callout) els.callout.hidden = true;
@@ -729,27 +733,30 @@ function enterEditMode() {
   if (els.callout && els.calloutText) {
     els.callout.hidden = false;
     els.callout.classList.add('edit-hint');
-    els.calloutText.textContent = '✏️ Drag corners to adjust document boundary';
+    els.calloutText.textContent = '✏️ Drag corners or edges to adjust document';
   }
   
   // Redraw overlay in edit mode
-  drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
+  drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
   
   // Start animation loop for edit mode to show pulsing handles
   function editModeLoop() {
     if (!editMode || !editQuad) return;
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
     requestAnimationFrame(editModeLoop);
   }
   requestAnimationFrame(editModeLoop);
   
-  els.status.textContent = 'Edit mode: Drag green corners to adjust edges';
+  els.status.textContent = 'Edit mode: Drag corners or edges to adjust';
 }
 
 function exitEditMode(apply = false) {
   editMode = false;
   isDragging = false;
+  isDraggingEdge = false;
   activeCorner = -1;
+  activeEdge = -1;
+  edgeDragStart = null;
   
   // Hide frozen frame and restore live camera
   if (els.editFrame) {
@@ -874,7 +881,7 @@ function updateOverlayDimensions() {
   }
 }
 
-// Handle pointer events for corner dragging
+// Handle pointer events for corner and edge dragging
 function handlePointerStart(e) {
   if (!editMode || !editQuad) return;
   
@@ -885,82 +892,157 @@ function handlePointerStart(e) {
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // Larger touch target on mobile (80px radius vs 60px for mouse)
-  const threshold = e.touches ? 80 : 60;
-  activeCorner = findNearestCorner(editQuad, x, y, threshold);
+  // First, check for corners (priority over edges)
+  const cornerThreshold = e.touches ? 80 : 60;
+  activeCorner = findNearestCorner(editQuad, x, y, cornerThreshold);
   
   if (activeCorner >= 0) {
+    // Corner detected - drag corner
     isDragging = true;
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
+    isDraggingEdge = false;
+    activeEdge = -1;
+    els.overlay.classList.add('dragging-corner');
+    els.overlay.classList.remove('dragging-edge');
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, -1);
     const cornerNames = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
     els.status.textContent = `Adjusting ${cornerNames[activeCorner]} corner`;
+  } else {
+    // No corner detected, check for edges
+    const edgeThreshold = e.touches ? 40 : 30;
+    activeEdge = findNearestEdge(editQuad, x, y, edgeThreshold);
+    
+    if (activeEdge >= 0) {
+      // Edge detected - drag edge
+      isDragging = false;
+      isDraggingEdge = true;
+      activeCorner = -1;
+      edgeDragStart = { x, y };
+      els.overlay.classList.add('dragging-edge');
+      els.overlay.classList.remove('dragging-corner');
+      drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds, activeEdge);
+      const edgeNames = ['top edge', 'right edge', 'bottom edge', 'left edge'];
+      els.status.textContent = `Adjusting ${edgeNames[activeEdge]}`;
+    }
   }
 }
 
 function handlePointerMove(e) {
   if (!editMode || !editQuad) return;
   
-  // Update cursor if hovering over a corner (mouse only)
-  if (!isDragging && !e.touches) {
-    const rect = els.overlay.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const nearCorner = findNearestCorner(editQuad, x, y, 60);
-    els.overlay.style.cursor = nearCorner >= 0 ? 'grab' : 'default';
-  }
-  
-  if (!isDragging || activeCorner < 0) return;
-  
-  e.preventDefault();
-  e.stopPropagation();
-  
   const rect = els.overlay.getBoundingClientRect();
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // Constrain to VISIBLE VIDEO bounds (not full overlay) to prevent stuck corners in letterbox areas
-  // This ensures corners stay within the actual video content area, excluding black bars
-  const margin = 10; // Small margin from edge for better UX
-  
-  if (visibleVideoBounds) {
-    // Calculate bounds of the visible video area
-    const minX = visibleVideoBounds.offsetX + margin;
-    const maxX = visibleVideoBounds.offsetX + visibleVideoBounds.width - margin;
-    const minY = visibleVideoBounds.offsetY + margin;
-    const maxY = visibleVideoBounds.offsetY + visibleVideoBounds.height - margin;
-    
-    // Clamp corner position to visible video area
-    editQuad[activeCorner] = {
-      x: Math.max(minX, Math.min(maxX, x)),
-      y: Math.max(minY, Math.min(maxY, y))
-    };
-  } else {
-    // Fallback to full overlay bounds if visible bounds not available
-    editQuad[activeCorner] = {
-      x: Math.max(margin, Math.min(rect.width - margin, x)),
-      y: Math.max(margin, Math.min(rect.height - margin, y))
-    };
+  // Update cursor if hovering (mouse only, not dragging)
+  if (!isDragging && !isDraggingEdge && !e.touches) {
+    const nearCorner = findNearestCorner(editQuad, x, y, 60);
+    if (nearCorner >= 0) {
+      els.overlay.style.cursor = 'grab';
+    } else {
+      const nearEdge = findNearestEdge(editQuad, x, y, 30);
+      els.overlay.style.cursor = nearEdge >= 0 ? 'move' : 'default';
+    }
   }
   
-  drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
+  // Handle corner dragging
+  if (isDragging && activeCorner >= 0) {
+    e.preventDefault();
+    e.stopPropagation();
+    
+    const margin = 10;
+    
+    if (visibleVideoBounds) {
+      const minX = visibleVideoBounds.offsetX + margin;
+      const maxX = visibleVideoBounds.offsetX + visibleVideoBounds.width - margin;
+      const minY = visibleVideoBounds.offsetY + margin;
+      const maxY = visibleVideoBounds.offsetY + visibleVideoBounds.height - margin;
+      
+      editQuad[activeCorner] = {
+        x: Math.max(minX, Math.min(maxX, x)),
+        y: Math.max(minY, Math.min(maxY, y))
+      };
+    } else {
+      editQuad[activeCorner] = {
+        x: Math.max(margin, Math.min(rect.width - margin, x)),
+        y: Math.max(margin, Math.min(rect.height - margin, y))
+      };
+    }
+    
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, -1);
+  }
+  
+  // Handle edge dragging
+  if (isDraggingEdge && activeEdge >= 0 && edgeDragStart) {
+    e.preventDefault();
+    e.stopPropagation();
+    
+    // Calculate drag delta
+    const dx = x - edgeDragStart.x;
+    const dy = y - edgeDragStart.y;
+    
+    // Get the two corners of this edge
+    const c1Index = activeEdge;
+    const c2Index = (activeEdge + 1) % 4;
+    
+    // Move both corners by the same delta
+    const margin = 10;
+    const newCorners = [c1Index, c2Index].map(idx => {
+      const newX = editQuad[idx].x + dx;
+      const newY = editQuad[idx].y + dy;
+      
+      if (visibleVideoBounds) {
+        const minX = visibleVideoBounds.offsetX + margin;
+        const maxX = visibleVideoBounds.offsetX + visibleVideoBounds.width - margin;
+        const minY = visibleVideoBounds.offsetY + margin;
+        const maxY = visibleVideoBounds.offsetY + visibleVideoBounds.height - margin;
+        
+        return {
+          x: Math.max(minX, Math.min(maxX, newX)),
+          y: Math.max(minY, Math.min(maxY, newY))
+        };
+      } else {
+        return {
+          x: Math.max(margin, Math.min(rect.width - margin, newX)),
+          y: Math.max(margin, Math.min(rect.height - margin, newY))
+        };
+      }
+    });
+    
+    // Apply new positions
+    editQuad[c1Index] = newCorners[0];
+    editQuad[c2Index] = newCorners[1];
+    
+    // Update drag start for next frame
+    edgeDragStart = { x, y };
+    
+    drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds, activeEdge);
+  }
 }
 
 function handlePointerEnd(e) {
   if (!editMode || !editQuad) return;
   
-  if (isDragging) {
+  if (isDragging || isDraggingEdge) {
     e.preventDefault();
     e.stopPropagation();
   }
   
+  const wasActive = isDragging || isDraggingEdge;
+  
   isDragging = false;
-  const wasActive = activeCorner >= 0;
+  isDraggingEdge = false;
   activeCorner = -1;
+  activeEdge = -1;
+  edgeDragStart = null;
+  
+  // Remove dragging classes
+  els.overlay.classList.remove('dragging-corner');
+  els.overlay.classList.remove('dragging-edge');
   
   if (editQuad) {
-    drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds);
+    drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds, -1);
     if (wasActive) {
-      els.status.textContent = 'Drag green corners to adjust, then tap Apply';
+      els.status.textContent = 'Drag corners or edges to adjust, then tap Apply';
     }
   }
   
@@ -1141,12 +1223,12 @@ function wire(){
           }));
         }
         
-        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
+        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
       } else {
         const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
         if (q) {
           const overlayQ = videoToOverlayPoints(q, els.cam, els.overlay);
-          drawOverlay(els.overlay, overlayQ, stableCount, false, -1);
+          drawOverlay(els.overlay, overlayQ, stableCount, false, -1, null, -1);
         }
       }
     }, 150); // Debounce by 150ms
@@ -1174,7 +1256,7 @@ function wire(){
           }));
         }
         
-        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds);
+        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
       }
     }, 300); // iOS needs a bit more delay
   });

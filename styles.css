@@ -425,13 +425,22 @@ textarea#ocrText:placeholder-shown:not(:focus){
 /* Edit mode overlay cursor */
 #overlay.edit-mode {
   cursor: grab;
-  touch-action: none; /* Prevent scrolling while dragging corners */
+  touch-action: none; /* Prevent scrolling while dragging corners/edges */
   z-index: 18; /* Above backdrop (z-index: 16), below buttons (z-index: 20) */
   position: fixed; /* Ensure it covers the full screen in edit mode */
 }
 
 #overlay.edit-mode:active {
   cursor: grabbing;
+}
+
+/* Different cursors for different interaction modes */
+#overlay.edit-mode.dragging-corner {
+  cursor: grabbing !important;
+}
+
+#overlay.edit-mode.dragging-edge {
+  cursor: move !important;
 }
 
 /* Improve visibility during corner adjustment */
