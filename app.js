@@ -164,8 +164,12 @@
     if(hFrac < 0.34 && areaRatio < 0.12) return {ok:false,reason:'Move closer'};
     if(hFrac >= 0.34 && areaRatio < 0.08) return {ok:false,reason:'Move closer'};
     if(ar < 0.22 || ar > 3.3) return {ok:false,reason:'Adjust angle'};
+    // Check if the quad's center is within the inner viewport area
+    // This is more robust than checking corners, especially for tall/narrow receipts
     const inner={x0:imgW*0.08,y0:imgH*0.08,x1:imgW*0.92,y1:imgH*0.92};
-    const centered=quad.some(p=>p.x>=inner.x0&&p.x<=inner.x1&&p.y>=inner.y0&&p.y<=inner.y1);
+    const centerX = quad.reduce((sum, p) => sum + p.x, 0) / quad.length;
+    const centerY = quad.reduce((sum, p) => sum + p.y, 0) / quad.length;
+    const centered = centerX >= inner.x0 && centerX <= inner.x1 && centerY >= inner.y0 && centerY <= inner.y1;
     if(!centered) return {ok:false,reason:'Center document'};
     return {ok:true,reason:'Hold steady…'};
   }
