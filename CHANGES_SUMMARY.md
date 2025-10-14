@@ -10,7 +10,7 @@ Applied **Option A** from the comparison analysis: Disabled all complex detectio
 ### Files Modified
 
 1. **`js/detector.js`** - Main modular version
-2. **`app.js`** - Standalone version
+2. ~~**`app.js`** - Standalone version~~ (deleted - was unused)
 
 ### Key Changes
 
@@ -35,11 +35,12 @@ All complex detection routes are **commented out** with clear markers:
 - Clear documentation of what was disabled and why
 - No functionality permanently lost
 
-#### ✅ New Functions Added (app.js only)
+#### ✅ Code Structure
 
-Since `app.js` is a standalone file, we added:
-- `getCornerPointsFromContour()` - Extracts document corners using quadrant-based approach
-- `detectSimple()` - Simple Otsu-based detection matching opencvjs-document-scanner
+The detection optimization is implemented in the modular `js/detector.js` file, which includes:
+- `getCornerPointsFromContour()` - Already existed, extracts document corners using quadrant-based approach
+- `detectSimple()` - Already existed, simple Otsu-based detection matching opencvjs-document-scanner
+- `findDocumentQuad()` - Now simplified to use only detectSimple()
 
 ## Why This Improves Detection
 
@@ -116,9 +117,7 @@ If this optimization causes issues:
    - Add back `const candidates = [];` at the start
    - Modify the simple route to push to candidates instead of returning directly
 
-2. **Edit `app.js`** (similar changes):
-   - Uncomment the routes block
-   - Restore candidates-based selection logic
+2. **Note:** `app.js` was deleted as it was unused legacy code
 
 All original code is preserved in comments with clear markers.
 

@@ -568,11 +568,10 @@ To verify fixes:
    - Simple route matches opencvjs-document-scanner's approach exactly
    - Falls back to centered 70% box if detection completely fails
 
-2. **Modified `app.js` (standalone version)**
-   - Added `getCornerPointsFromContour()` function (matching opencvjs-document-scanner)
-   - Added `detectSimple()` function with Gaussian blur + Otsu threshold approach
-   - Updated `findDocumentQuad()` to use only simple detection
-   - All complex routes (A, B, C, fallback Otsu) are commented out
+2. **Deleted `app.js`**
+   - This was an unused standalone version with duplicate code
+   - All functionality exists in the modular `js/` files used by `index.html`
+   - Removed to reduce code duplication and maintenance burden
 
 ### Expected Results
 
