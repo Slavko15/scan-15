@@ -422,6 +422,12 @@ async function captureWithQuad(quad){
   if (els.btnAdjust) {
     els.btnAdjust.hidden = !originalQuad;
   }
+  
+  // Clear and hide OCR text when new capture happens
+  if (els.ocrText) {
+    els.ocrText.value = '';
+    els.ocrText.classList.remove('visible');
+  }
 }
 
 function renderPreview(){
@@ -452,6 +458,14 @@ function renderPreview(){
 let tWorker = null;
 async function runOcr(){
   if(!croppedCanvas) return;
+  
+  // If OCR text is already visible and has content, hide it (toggle behavior)
+  if(els.ocrText.classList.contains('visible') && els.ocrText.value.trim()){
+    els.ocrText.classList.remove('visible');
+    els.status.textContent = 'OCR text hidden';
+    return;
+  }
+  
   try{
     els.status.textContent = tWorker ? 'OCR recognizing…' : 'OCR loading…';
     if(!tWorker){
@@ -460,6 +474,7 @@ async function runOcr(){
     }
     const { data:{ text } } = await tWorker.recognize(croppedCanvas);
     els.ocrText.value = text.trim();
+    els.ocrText.classList.add('visible'); // Show OCR text
     els.status.textContent = 'OCR done';
   }catch{
     els.status.textContent = 'OCR error';
@@ -689,7 +704,7 @@ function enterEditMode() {
     els.emptyPreview.style.display = 'none';
   }
   
-  // Hide filters and OCR during edit
+  // Hide filters, OCR, and OCR button during edit
   if (els.filterMenu?.parentElement) {
     els.filterMenu.parentElement.style.display = 'none';
   }
@@ -697,7 +712,11 @@ function enterEditMode() {
     els.optionsMenu.parentElement.style.display = 'none';
   }
   if (els.ocrText) {
+    els.ocrText.classList.remove('visible');
     els.ocrText.style.display = 'none';
+  }
+  if (els.btnOcr) {
+    els.btnOcr.hidden = true;
   }
   
   // Full-screen black dimmer backdrop
@@ -811,6 +830,9 @@ function exitEditMode(apply = false) {
   }
   if (els.ocrText) {
     els.ocrText.style.display = '';
+  }
+  if (els.btnOcr) {
+    els.btnOcr.hidden = false;
   }
   if (els.backdrop) {
     els.backdrop.style.opacity = '';
@@ -1068,6 +1090,12 @@ function wire(){
     // Clear stored original frame for edit mode
     originalFrameCanvas = null;
     
+    // Clear and hide OCR text
+    if(els.ocrText) {
+      els.ocrText.value = '';
+      els.ocrText.classList.remove('visible');
+    }
+    
     // Show empty preview message again
     if(els.emptyPreview) els.emptyPreview.classList.remove('hidden');
     
@@ -1095,7 +1123,7 @@ function wire(){
     els.btnAuto.classList.toggle('primary', autoMode);
     els.status.textContent = autoMode ? 'Auto-capture: On' : 'Auto-capture: Off';
   });
-  els.btnOcr.addEventListener('click', runOcr);
+  els.btnOcr?.addEventListener('click', runOcr);
 
   // Filter dropdown toggle
   els.btnFilter?.addEventListener('click', (e)=>{
