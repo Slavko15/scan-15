@@ -22,6 +22,7 @@ import {
 const els = {
   cam: document.getElementById('cam'),
   overlay: document.getElementById('overlay'),
+  editFrame: document.getElementById('editFrame'),
   status: document.getElementById('status'),
 
   btnCapture: document.getElementById('btnCapture'),
@@ -88,6 +89,7 @@ const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
 let editMode = false;
 let editQuad = null; // Quad in overlay coordinates for editing
 let originalQuad = null; // Quad in video coordinates before editing
+let originalFrameCanvas = null; // Original uncropped frame for edit mode display
 let activeCorner = -1;
 let isDragging = false;
 let resizeDebounceTimer = null;
@@ -322,6 +324,14 @@ async function captureWithQuad(quad){
   const srcCanvas = document.createElement('canvas'); srcCanvas.width = vw; srcCanvas.height = vh;
   const sctx = srcCanvas.getContext('2d', { willReadFrequently:true });
   sctx.drawImage(els.cam, 0, 0, vw, vh);
+
+  // Store original uncropped frame for edit mode
+  // This allows users to see the exact frame they captured when editing corners
+  originalFrameCanvas = document.createElement('canvas');
+  originalFrameCanvas.width = vw;
+  originalFrameCanvas.height = vh;
+  const origCtx = originalFrameCanvas.getContext('2d');
+  origCtx.drawImage(srcCanvas, 0, 0);
 
   if(!quad || !quad.every(p => p && typeof p.x === 'number' && typeof p.y === 'number')){
     // No valid quad detected, use full image
@@ -581,10 +591,28 @@ function enterEditMode() {
   // Convert original quad to overlay coordinates for editing
   editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
   
+  // Display frozen original frame instead of live camera
+  // This ensures edit dots align perfectly with the captured document
+  if (els.editFrame && originalFrameCanvas) {
+    const vw = originalFrameCanvas.width;
+    const vh = originalFrameCanvas.height;
+    els.editFrame.width = vw;
+    els.editFrame.height = vh;
+    const ctx = els.editFrame.getContext('2d');
+    ctx.drawImage(originalFrameCanvas, 0, 0);
+    els.editFrame.style.display = 'block'; // Show frozen frame
+  }
+  
+  // Hide live camera feed during edit mode
+  if (els.cam) {
+    els.cam.style.opacity = '0';
+  }
+  
   // Update UI
   els.overlay.style.pointerEvents = 'auto';
   els.overlay.classList.add('edit-mode');
   document.querySelector('.cam-wrap')?.classList.add('editing');
+  els.sheet?.classList.add('editing'); // Add editing class to sheet for proper z-index
   els.btnAdjust.hidden = true;
   els.btnApply.hidden = false;
   els.btnCancel.hidden = false;
@@ -645,10 +673,19 @@ function exitEditMode(apply = false) {
   isDragging = false;
   activeCorner = -1;
   
+  // Hide frozen frame and restore live camera
+  if (els.editFrame) {
+    els.editFrame.style.display = 'none';
+  }
+  if (els.cam) {
+    els.cam.style.opacity = ''; // Restore live camera feed
+  }
+  
   // Update UI
   els.overlay.style.pointerEvents = 'none';
   els.overlay.classList.remove('edit-mode');
   document.querySelector('.cam-wrap')?.classList.remove('editing');
+  els.sheet?.classList.remove('editing'); // Remove editing class from sheet
   // Only show Adjust button if we have a valid quad
   if (els.btnAdjust) {
     els.btnAdjust.hidden = !originalQuad;
@@ -823,6 +860,9 @@ function wire(){
     // Clear the cropped canvas
     croppedCanvas = null;
     originalQuad = null;
+    
+    // Clear stored original frame for edit mode
+    originalFrameCanvas = null;
     
     // Show empty preview message again
     if(els.emptyPreview) els.emptyPreview.classList.remove('hidden');

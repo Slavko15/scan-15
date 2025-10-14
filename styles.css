@@ -68,6 +68,16 @@ body{
   -webkit-user-select: none;
 }
 
+/* Frozen frame display for edit mode */
+#editFrame{
+  position:absolute; inset:0;
+  width:100%; height:100%;
+  object-fit: contain; /* preserve aspect, same as camera */
+  background:#000;
+  display: none; /* Hidden by default, shown during edit mode */
+  z-index: 17; /* Above camera (0), below overlay (18) */
+}
+
 .controls{
   position:absolute; left:50%; bottom:24px; transform: translateX(-50%);
   display:flex; gap:8px; align-items:center; justify-content:center;
@@ -415,7 +425,7 @@ textarea#ocrText:placeholder-shown:not(:focus){
 #overlay.edit-mode {
   cursor: grab;
   touch-action: none; /* Prevent scrolling while dragging corners */
-  z-index: 20; /* Ensure overlay is above everything during edit */
+  z-index: 18; /* Same as camera view, below action buttons (z-index: 19) */
 }
 
 #overlay.edit-mode:active {
@@ -485,13 +495,9 @@ textarea#ocrText:placeholder-shown:not(:focus){
   pointer-events: auto; /* Always allow interaction with action buttons */
 }
 
-/* Enhanced visibility when camera is in edit mode */
-body .cam-wrap.editing {
-  z-index: 18; /* Bring camera view forward */
-}
-
-body .sheet .actions {
-  z-index: 19; /* Keep action buttons above camera */
+/* Enhanced z-index when in edit mode - keep action buttons above everything */
+.sheet.editing .actions {
+  z-index: 19; /* Keep action buttons above camera (z-index: 18) and overlay (z-index: 18) */
 }
 
 /* ===== OpenCV loader overlay ===== */
