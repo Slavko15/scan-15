@@ -646,9 +646,22 @@ function wire(){
     captureWithQuad(q);
   });
   els.btnRetake.addEventListener('click', ()=>{
+    // Exit edit mode first if active
+    if(editMode) {
+      exitEditMode(false);
+    }
+    // Hide preview sheet and return to capture view
     els.sheet.hidden = true;
     if(els.backdrop) els.backdrop.hidden = true;
-    exitEditMode(false); // Cancel any ongoing edit
+    // Clear the cropped canvas
+    croppedCanvas = null;
+    originalQuad = null;
+    // Resume detector if not already running
+    if(!detectorRunning) {
+      detectorRunning = true;
+      requestAnimationFrame(loop);
+    }
+    els.status.textContent = 'Ready to capture';
   });
   els.btnSave.addEventListener('click', saveJpg);
   els.btnTorch.addEventListener('click', toggleTorch);
@@ -768,6 +781,14 @@ function wire(){
 function boot(){
   // Show loader state
   setLibStatus('Loading OpenCV…');
+  
+  // Ensure preview sheet is hidden on initialization
+  if(els.sheet) els.sheet.hidden = true;
+  if(els.backdrop) els.backdrop.hidden = true;
+  
+  // Ensure dropdown menus are hidden on initialization
+  if(els.filterMenu) els.filterMenu.hidden = true;
+  if(els.optionsMenu) els.optionsMenu.hidden = true;
 
   // Poll for OpenCV readiness
   const cvReady = new Promise(res=>{
