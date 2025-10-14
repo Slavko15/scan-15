@@ -34,54 +34,19 @@ export function capCornerStep(prev, next, maxStep){
 // ---- Coordinate mapping ----
 export function videoToOverlayPoints(points, videoEl, overlayEl){
   const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-  if (!vw || !vh || !points) return points || null;
-
   const ow = overlayEl.clientWidth, oh = overlayEl.clientHeight;
   const va = vw / vh, oa = ow / oh;
-
-  let drawW, drawH, offX, offY;
-  if (va > oa) {
-    drawW = ow;
-    drawH = ow / va;
-    offX = 0;
-    offY = (oh - drawH) / 2;
-  } else {
-    drawH = oh;
-    drawW = oh * va;
-    offY = 0;
-    offX = (ow - drawW) / 2;
-  }
-
-  const sx = drawW / vw;
-  const sy = drawH / vh;
-
-  return points.map(p => ({ x: p.x * sx + offX, y: p.y * sy + offY }));
-}
-
-export function drawVideoPaintRect(overlayEl, videoEl){
-  const ctx = overlayEl.getContext('2d');
-  const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-  const ow = overlayEl.clientWidth, oh = overlayEl.clientHeight;
-  if (!vw || !vh) return;
-
-  const va = vw/vh, oa = ow/oh;
-  let drawW, drawH, offX, offY;
-  if (va > oa){ drawW = ow; drawH = ow/va; offX = 0; offY = (oh - drawH)/2; }
-  else { drawH = oh; drawW = oh*va; offY = 0; offX = (ow - drawW)/2; }
-
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(offX, offY, drawW, drawH);
-  ctx.restore();
+  let sx, sy, dx, dy;
+  if (va > oa){ sx = ow / vw; sy = sx; dx = 0; dy = (oh - vh * sy) / 2; }
+  else        { sy = oh / vh; sx = sy; dy = 0; dx = (ow - vw * sx) / 2; }
+  return points.map(p => ({ x: p.x * sx + dx, y: p.y * sy + dy }));
 }
 
 // ---- Overlay drawing ----
 export function drawOverlay(overlayEl, quad, stableCount){
   const ctx = overlayEl.getContext('2d');
-  const w = overlayEl.width;
-  const h = overlayEl.height;
-  if (!w || !h) return;
+  const w = overlayEl.width = overlayEl.clientWidth;
+  const h = overlayEl.height = overlayEl.clientHeight;
   ctx.clearRect(0,0,w,h);
 
   if (!quad){
