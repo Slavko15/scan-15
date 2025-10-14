@@ -51,7 +51,6 @@ body{
   position:absolute; inset:0;
   width:100%; height:100%;
   pointer-events:none;
-  touch-action: none; /* Prevent scrolling while dragging corners */
   user-select: none; /* Prevent text selection while dragging */
   -webkit-user-select: none;
 }
@@ -138,6 +137,7 @@ textarea#ocrText{
 /* Edit mode overlay cursor */
 #overlay.edit-mode {
   cursor: move;
+  touch-action: none; /* Prevent scrolling while dragging corners */
 }
 
 /* Improve visibility during corner adjustment */
