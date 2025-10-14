@@ -114,18 +114,42 @@ function setFilter(mode){
 }
 
 // ------------ Camera ------------
+// Detect iOS for platform-specific handling
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
+              (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 async function initCamera(){
   if(!navigator.mediaDevices?.getUserMedia){
     els.status.textContent = 'Camera API not available';
     throw new Error('getUserMedia missing');
   }
   const insecure = location.protocol!=='https:' && !['localhost','127.0.0.1'].includes(location.hostname);
-  if(insecure) els.status.textContent = 'Use HTTPS or localhost for camera';
+  if(insecure) {
+    els.status.textContent = 'Use HTTPS or localhost for camera';
+    throw new Error('Insecure context');
+  }
+  
+  // iOS-specific: Inform user that camera permission is needed
+  if(isIOS) {
+    els.status.textContent = 'Requesting camera access…';
+  }
 
-  const tryStream = async (c)=>{ try{ return await navigator.mediaDevices.getUserMedia(c); }catch{ return null; } };
+  const tryStream = async (c)=>{ 
+    try{ 
+      return await navigator.mediaDevices.getUserMedia(c); 
+    } catch(err) { 
+      console.warn('Stream attempt failed:', err);
+      return null; 
+    } 
+  };
 
   // Enhanced constraints with autofocus for document scanning
-  const videoConstraints = {
+  // iOS Safari has better support for simplified constraints
+  const videoConstraints = isIOS ? {
+    facingMode: 'environment', // iOS prefers exact match over ideal
+    width: { ideal: 1920 },
+    height: { ideal: 1080 }
+  } : {
     facingMode: { ideal: 'environment' },
     width: { ideal: 1920 },
     height: { ideal: 1080 },
@@ -151,10 +175,26 @@ async function initCamera(){
   }
 
   els.cam.srcObject = s;
-  els.cam.setAttribute('playsinline','');
-  els.cam.setAttribute('autoplay','');
+  // iOS Safari requires these attributes to be set for camera to work properly
+  els.cam.setAttribute('playsinline', 'true');
+  els.cam.setAttribute('autoplay', 'true');
+  els.cam.setAttribute('webkit-playsinline', 'true'); // Legacy iOS support
   els.cam.muted = true;
-  try{ await els.cam.play(); }catch{}
+  
+  // iOS requires explicit play() call and proper error handling
+  try{ 
+    await els.cam.play(); 
+  } catch(playErr) {
+    console.warn('Video play failed, attempting retry:', playErr);
+    // Sometimes iOS needs a small delay before play() works
+    await new Promise(resolve => setTimeout(resolve, 100));
+    try {
+      await els.cam.play();
+    } catch(retryErr) {
+      console.error('Video play retry failed:', retryErr);
+      els.status.textContent = 'Camera ready (tap to start)';
+    }
+  }
 
   stream = s;
   track = s.getVideoTracks()[0];
@@ -800,10 +840,21 @@ function boot(){
     }, 50);
   });
 
-  // Start camera immediately; update loader status when camera is ready
+  // Start camera - on iOS, this might need user interaction
+  let cameraInitialized = false;
   const camReady = initCamera()
-    .then(()=> setLibStatus('Camera ready — finishing OpenCV…'))
-    .catch(()=> setLibStatus('Camera access failed'));
+    .then(()=> { 
+      cameraInitialized = true;
+      setLibStatus('Camera ready — finishing OpenCV…');
+    })
+    .catch((err)=> { 
+      console.error('Camera initialization failed:', err);
+      setLibStatus('Camera access failed');
+      // On iOS, if camera fails initially, provide a retry mechanism
+      if(isIOS && !cameraInitialized) {
+        els.status.textContent = 'Tap Capture to enable camera';
+      }
+    });
 
   Promise.all([cvReady, camReady]).then(async ()=>{
     setLibStatus('Initializing…');
@@ -814,14 +865,37 @@ function boot(){
     // Ensure overlay is non-interactive initially
     els.overlay.style.pointerEvents = 'none';
 
-    detectorRunning = true;
-    requestAnimationFrame(loop);
+    // Only start detector if camera initialized successfully
+    if(cameraInitialized) {
+      detectorRunning = true;
+      requestAnimationFrame(loop);
+    } else if(isIOS) {
+      // On iOS, set up a one-time click handler to retry camera init
+      const retryCameraInit = async () => {
+        try {
+          await initCamera();
+          cameraInitialized = true;
+          detectorRunning = true;
+          requestAnimationFrame(loop);
+          els.status.textContent = 'Camera ready';
+          // Remove the retry handler
+          els.btnCapture.removeEventListener('click', retryCameraInit);
+        } catch(err) {
+          console.error('Camera retry failed:', err);
+          els.status.textContent = 'Camera access denied';
+        }
+      };
+      // Add retry handler to capture button (will be removed after first successful init)
+      els.btnCapture.addEventListener('click', retryCameraInit, { once: false });
+    }
 
     try{
       // Warm up OCR silently
       tWorker = await Tesseract.createWorker('eng', 1);
       await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' });
-      els.status.textContent = 'Camera & OCR ready';
+      if(cameraInitialized) {
+        els.status.textContent = 'Camera & OCR ready';
+      }
     }catch{/* ignore */}
 
     // All set — hide the loader

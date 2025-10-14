@@ -6,6 +6,13 @@
   <title>Receipt Scanner</title>
   <link rel="stylesheet" href="styles.css" />
   <meta name="theme-color" content="#111" />
+  
+  <!-- iOS Safari specific meta tags for camera access -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  
+  <!-- Permissions Policy to allow camera access -->
+  <meta http-equiv="Permissions-Policy" content="camera=*, microphone=()" />
 </head>
 <body>
 
@@ -27,8 +34,8 @@
     </header>
 
     <main class="cam-wrap">
-      <!-- Video stream -->
-      <video id="cam" autoplay playsinline muted></video>
+      <!-- Video stream - iOS Safari requires specific attributes for camera -->
+      <video id="cam" autoplay playsinline muted webkit-playsinline="true"></video>
       <!-- Overlay for guidance -->
       <canvas id="overlay"></canvas>
 
