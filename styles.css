@@ -424,14 +424,50 @@ textarea#ocrText:placeholder-shown:not(:focus){
 
 /* Improve visibility during corner adjustment */
 .callout.edit-hint {
-  background: #164830cc;
+  background: rgba(22, 90, 52, 0.95);
   border-color: #48ff8c;
-  color: #caffe2;
+  color: #dfffea;
+  font-weight: 600;
+  padding: 8px 14px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(12px);
 }
 
 /* Make camera view more prominent during edit mode */
 .cam-wrap.editing {
   z-index: 18;
+  /* Add subtle scale animation to focus attention */
+  animation: editModeFocus 0.3s ease-out;
+}
+
+@keyframes editModeFocus {
+  0% { transform: scale(0.98); opacity: 0.8; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Highlight edit controls */
+.controls .btn.edit-active {
+  background: #1b5a34;
+  border-color: #48ff8c;
+  color: #caffe2;
+  box-shadow: 0 0 0 2px rgba(72, 255, 140, 0.2);
+}
+
+/* Edit mode action buttons styling */
+.sheet .actions #btnApply {
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  box-shadow: 0 2px 8px rgba(72, 255, 140, 0.3);
+}
+
+.sheet .actions #btnCancel {
+  color: #ff9999;
+  border-color: #5a3434;
+}
+
+.sheet .actions #btnCancel:hover {
+  background: #2a1a1a;
+  border-color: #ff4d4d;
 }
 
 /* ===== OpenCV loader overlay ===== */

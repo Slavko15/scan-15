@@ -172,8 +172,10 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   const t = Date.now() / 300, pulse = .6 + .4 * Math.sin(t);
   
   // Draw semi-transparent overlay to dim area outside the detection
-  if (!editMode && stableCount > 10) {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+  // In edit mode, always show dimmed background for better focus
+  // In normal mode, only show when document is stable
+  if (editMode || (!editMode && stableCount > 10)) {
+    ctx.fillStyle = editMode ? 'rgba(0, 0, 0, 0.6)' : 'rgba(0, 0, 0, 0.4)';
     ctx.fillRect(0, 0, w, h);
     
     // Cut out the detected quad area
@@ -211,13 +213,13 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   quad.forEach((p, i) => {
     ctx.beginPath();
     const isActive = editMode && i === activeCorner;
-    const radius = editMode ? (isActive ? 18 : 15) : 6;
+    const radius = editMode ? (isActive ? 20 : 16) : 6;
     
     if (editMode) {
       // Draw larger, more visible handles in edit mode
       // Outer glow for better visibility
-      ctx.shadowColor = isActive ? 'rgba(255, 255, 255, 0.8)' : 'rgba(72, 255, 140, 0.6)';
-      ctx.shadowBlur = 12;
+      ctx.shadowColor = isActive ? 'rgba(255, 255, 255, 0.9)' : 'rgba(72, 255, 140, 0.7)';
+      ctx.shadowBlur = isActive ? 16 : 12;
       ctx.fillStyle = isActive ? '#fff' : '#48ff8c';
       ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
       ctx.fill();
@@ -226,24 +228,30 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
       
-      // Add thick border for better visibility
-      ctx.strokeStyle = '#000';
+      // Add thick border for better visibility and depth
+      ctx.strokeStyle = isActive ? '#1b5a34' : '#000';
       ctx.lineWidth = 3;
       ctx.stroke();
       
-      // Add inner ring for active corner
+      // Add animated pulse ring for active corner
       if (isActive) {
         ctx.beginPath();
-        ctx.arc(p.x, p.y, radius - 5, 0, Math.PI * 2);
+        const pulseRadius = radius - 5 + Math.sin(t * 2) * 2;
+        ctx.arc(p.x, p.y, pulseRadius, 0, Math.PI * 2);
         ctx.strokeStyle = '#48ff8c';
         ctx.lineWidth = 2.5;
         ctx.stroke();
+      } else {
+        // Add inner dot for inactive corners
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#000';
+        ctx.fill();
       }
       
       // Draw corner number label for better UX
-      ctx.shadowColor = 'transparent';
-      ctx.fillStyle = '#000';
-      ctx.font = 'bold 11px system-ui';
+      ctx.fillStyle = isActive ? '#000' : '#fff';
+      ctx.font = 'bold 12px system-ui';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText((i + 1).toString(), p.x, p.y);

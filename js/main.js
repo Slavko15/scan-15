@@ -105,7 +105,7 @@ function setFilter(mode){
   activeBtn?.classList.add('active');
   
   // Update button text
-  const filterNames = { original: 'Original', gray: 'Grayscale', binary: 'Binarize' };
+  const filterNames = { original: 'Original', gray: 'Whiteboard', binary: 'B&W' };
   if(els.btnFilter){
     const arrow = els.filterMenu?.hidden !== false ? '▾' : '▴';
     els.btnFilter.textContent = `Filter: ${filterNames[mode]} ${arrow}`;
@@ -597,10 +597,25 @@ function enterEditMode() {
     els.backdrop.style.display = 'none';
   }
   
+  // Show helpful callout with instructions
+  if (els.callout && els.calloutText) {
+    els.callout.hidden = false;
+    els.callout.classList.add('edit-hint');
+    els.calloutText.textContent = '✏️ Drag corners to adjust document boundary';
+  }
+  
   // Redraw overlay in edit mode
   drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
   
-  els.status.textContent = 'Drag corners to adjust (1=TL, 2=TR, 3=BR, 4=BL)';
+  // Start animation loop for edit mode to show pulsing handles
+  function editModeLoop() {
+    if (!editMode || !editQuad) return;
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+    requestAnimationFrame(editModeLoop);
+  }
+  requestAnimationFrame(editModeLoop);
+  
+  els.status.textContent = 'Edit mode: Drag green corners to adjust edges';
 }
 
 function exitEditMode(apply = false) {
@@ -615,6 +630,12 @@ function exitEditMode(apply = false) {
   els.btnAdjust.hidden = false;
   els.btnApply.hidden = true;
   els.btnCancel.hidden = true;
+  
+  // Hide edit mode callout
+  if (els.callout) {
+    els.callout.classList.remove('edit-hint');
+    els.callout.hidden = true;
+  }
   
   // Restore sheet visibility
   if (els.sheet) {
@@ -635,11 +656,11 @@ function exitEditMode(apply = false) {
       
       // Re-crop with adjusted quad
       originalQuad = adjustedQuad;
-      els.status.textContent = 'Re-processing with adjusted corners...';
+      els.status.textContent = 'Applying changes...';
       captureWithQuad(adjustedQuad);
     }
   } else {
-    els.status.textContent = 'Corner adjustment cancelled';
+    els.status.textContent = 'Edit cancelled';
   }
   
   editQuad = null;
@@ -675,14 +696,15 @@ function handlePointerStart(e) {
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // Larger touch target on mobile (70px radius vs 60px for mouse)
-  const threshold = e.touches ? 70 : 60;
+  // Larger touch target on mobile (80px radius vs 60px for mouse)
+  const threshold = e.touches ? 80 : 60;
   activeCorner = findNearestCorner(editQuad, x, y, threshold);
   
   if (activeCorner >= 0) {
     isDragging = true;
     drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
-    els.status.textContent = `Adjusting corner ${activeCorner + 1}`;
+    const cornerNames = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+    els.status.textContent = `Adjusting ${cornerNames[activeCorner]} corner`;
   }
 }
 
@@ -732,7 +754,7 @@ function handlePointerEnd(e) {
   if (editQuad) {
     drawOverlay(els.overlay, editQuad, 0, true, -1);
     if (wasActive) {
-      els.status.textContent = 'Drag corners to adjust or tap Apply';
+      els.status.textContent = 'Drag green corners to adjust, then tap Apply';
     }
   }
   
@@ -797,7 +819,7 @@ function wire(){
     }
     els.filterMenu.hidden = !isHidden;
     // Update arrow in button text
-    const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
+    const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Whiteboard' : 'B&W';
     els.btnFilter.textContent = `Filter: ${currentFilter} ${isHidden ? '▴' : '▾'}`;
   });
 
@@ -812,7 +834,7 @@ function wire(){
        !els.filterMenu.contains(e.target) && 
        e.target !== els.btnFilter){
       els.filterMenu.hidden = true;
-      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
+      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Whiteboard' : 'B&W';
       els.btnFilter.textContent = `Filter: ${currentFilter} ▾`;
     }
   });
@@ -824,7 +846,7 @@ function wire(){
     // Close filter menu when opening options menu
     if(isHidden && els.filterMenu) {
       els.filterMenu.hidden = true;
-      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
+      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Whiteboard' : 'B&W';
       if(els.btnFilter) els.btnFilter.textContent = `Filter: ${currentFilter} ▾`;
     }
     els.optionsMenu.hidden = !isHidden;
