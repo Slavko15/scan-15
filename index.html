@@ -50,39 +50,38 @@
       <div id="flash" class="flash" hidden></div>
     </main>
 
-    <!-- Bottom sheet (preview + actions) -->
+    <!-- Full screen preview -->
     <section id="sheet" class="sheet" hidden>
-      <div class="sheet-grabber"></div>
-
-      <div class="sheet-row">
+      <!-- Preview canvas centered -->
+      <div class="sheet-row preview-container">
         <canvas id="preview"></canvas>
       </div>
 
-      <div class="sheet-row filters">
+      <!-- Floating filter controls at top -->
+      <div class="filters">
         <div class="btn-group">
           <button id="fOriginal" class="btn small primary">Original</button>
           <button id="fGray" class="btn small">Grayscale</button>
           <button id="fBinarize" class="btn small">Binarize</button>
         </div>
         <div class="options">
-          <label><input id="optEnhance" type="checkbox" /> Auto-enhance</label>
-          <label><input id="optShadow" type="checkbox" /> Shadow-removal</label>
+          <label><input id="optEnhance" type="checkbox" /> Enhance</label>
+          <label><input id="optShadow" type="checkbox" /> Shadow</label>
           <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
           <label><input id="optSR" type="checkbox" /> Super-Res</label>
         </div>
       </div>
 
-      <div class="sheet-row actions">
+      <!-- Floating OCR textarea -->
+      <textarea id="ocrText" placeholder="OCR output…" spellcheck="false"></textarea>
+
+      <!-- Floating action buttons at bottom -->
+      <div class="actions">
         <button id="btnAdjust" class="btn">Edit Corners</button>
         <button id="btnApply" class="btn primary" hidden>Apply</button>
         <button id="btnCancel" class="btn" hidden>Cancel</button>
-        <div class="spacer"></div>
         <button id="btnRetake" class="btn">Retake</button>
-        <button id="btnSave" class="btn primary">Save JPG</button>
-      </div>
-
-      <div class="sheet-row">
-        <textarea id="ocrText" placeholder="OCR output…" spellcheck="false"></textarea>
+        <button id="btnSave" class="btn primary">Save</button>
       </div>
     </section>
   </div>
