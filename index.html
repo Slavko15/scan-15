@@ -64,11 +64,14 @@
           <button id="fGray" class="btn small">Grayscale</button>
           <button id="fBinarize" class="btn small">Binarize</button>
         </div>
-        <div class="options">
-          <label><input id="optEnhance" type="checkbox" /> Enhance</label>
-          <label><input id="optShadow" type="checkbox" /> Shadow</label>
-          <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
-          <label><input id="optSR" type="checkbox" /> Super-Res</label>
+        <div class="options-dropdown">
+          <button id="btnOptions" class="btn small">Options ▾</button>
+          <div id="optionsMenu" class="dropdown-menu" hidden>
+            <label><input id="optEnhance" type="checkbox" /> Enhance</label>
+            <label><input id="optShadow" type="checkbox" /> Shadow</label>
+            <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
+            <label><input id="optSR" type="checkbox" /> Super-Res</label>
+          </div>
         </div>
       </div>
 

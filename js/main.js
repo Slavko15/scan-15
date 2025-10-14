@@ -51,6 +51,9 @@ const els = {
   optHiRes: document.getElementById('optHiRes'),
   optSR: document.getElementById('optSR'),
 
+  btnOptions: document.getElementById('btnOptions'),
+  optionsMenu: document.getElementById('optionsMenu'),
+
   ocrText: document.getElementById('ocrText'),
 };
 
@@ -647,6 +650,35 @@ function wire(){
   els.fOriginal?.addEventListener('click', ()=>setFilter('original'));
   els.fGray?.addEventListener('click', ()=>setFilter('gray'));
   els.fBinarize?.addEventListener('click', ()=>setFilter('binary'));
+
+  // Options dropdown toggle
+  els.btnOptions?.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    const isHidden = els.optionsMenu.hidden;
+    els.optionsMenu.hidden = !isHidden;
+    if(!isHidden){
+      els.btnOptions.textContent = 'Options ▾';
+    } else {
+      els.btnOptions.textContent = 'Options ▴';
+    }
+  });
+
+  // Close dropdown when clicking outside
+  document.addEventListener('click', (e)=>{
+    if(els.optionsMenu && !els.optionsMenu.hidden && 
+       !els.optionsMenu.contains(e.target) && 
+       e.target !== els.btnOptions){
+      els.optionsMenu.hidden = true;
+      els.btnOptions.textContent = 'Options ▾';
+    }
+  });
+
+  // Keep dropdown open when clicking checkboxes
+  els.optionsMenu?.addEventListener('click', (e)=>{
+    if(e.target.tagName !== 'INPUT'){
+      e.stopPropagation();
+    }
+  });
   
   // Corner adjustment buttons
   els.btnAdjust.addEventListener('click', enterEditMode);
