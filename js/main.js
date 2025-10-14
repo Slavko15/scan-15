@@ -632,19 +632,7 @@ function wire(){
   els.btnRetake.addEventListener('click', ()=>{
     els.sheet.hidden = true;
     if(els.backdrop) els.backdrop.hidden = true;
-    
-    // If in edit mode, exit it properly
-    if(editMode){
-      exitEditMode(false);
-    } else {
-      // Not in edit mode - detection should already be running,
-      // but ensure it's active in case of any edge cases
-      if(!detectorRunning){
-        detectorRunning = true;
-        requestAnimationFrame(loop);
-      }
-      els.status.textContent = 'Camera ready';
-    }
+    exitEditMode(false); // Cancel any ongoing edit
   });
   els.btnSave.addEventListener('click', saveJpg);
   els.btnTorch.addEventListener('click', toggleTorch);

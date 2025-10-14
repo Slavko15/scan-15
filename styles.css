@@ -149,6 +149,7 @@ body{
   border: 1px solid rgba(28,35,50,0.6);
   border-radius: 16px;
   box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+  z-index: 17; /* Above OCR textarea (z-index: 16) */
 }
 .sheet .spacer{ display: none; }
 
@@ -227,6 +228,7 @@ textarea#ocrText{
   box-shadow: 0 4px 12px rgba(0,0,0,0.3);
   z-index: 16;
   transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: auto; /* Ensure textarea can be interacted with */
 }
 
 textarea#ocrText:placeholder-shown:not(:focus){
