@@ -585,6 +585,13 @@ function saveJpg(){
 function enterEditMode() {
   if (!originalQuad) return;
   
+  // Verify buttons exist
+  if (!els.btnApply || !els.btnCancel) {
+    console.error('❌ Apply or Cancel buttons not found in DOM');
+    return;
+  }
+  
+  console.log('🔧 Entering edit mode...');
   editMode = true;
   detectorRunning = false; // Pause detection while editing
   
@@ -613,9 +620,22 @@ function enterEditMode() {
   els.overlay.classList.add('edit-mode');
   document.querySelector('.cam-wrap')?.classList.add('editing');
   els.sheet?.classList.add('editing'); // Add editing class to sheet for proper z-index
-  els.btnAdjust.hidden = true;
-  els.btnApply.hidden = false;
-  els.btnCancel.hidden = false;
+  
+  // Hide Adjust button, show Apply and Cancel buttons
+  if (els.btnAdjust) {
+    els.btnAdjust.hidden = true;
+    els.btnAdjust.style.display = 'none';
+  }
+  if (els.btnApply) {
+    els.btnApply.hidden = false;
+    els.btnApply.style.display = '';
+    console.log('✅ Apply button shown');
+  }
+  if (els.btnCancel) {
+    els.btnCancel.hidden = false;
+    els.btnCancel.style.display = '';
+    console.log('✅ Cancel button shown');
+  }
   
   // Hide preview content but keep action buttons visible
   if (els.preview) {
@@ -644,8 +664,21 @@ function enterEditMode() {
   }
   
   // Hide non-edit action buttons
-  if (els.btnRetake) els.btnRetake.style.display = 'none';
-  if (els.btnSave) els.btnSave.style.display = 'none';
+  if (els.btnRetake) {
+    els.btnRetake.hidden = true;
+    els.btnRetake.style.display = 'none';
+  }
+  if (els.btnSave) {
+    els.btnSave.hidden = true;
+    els.btnSave.style.display = 'none';
+  }
+  
+  // Ensure actions container is visible
+  const actionsDiv = document.querySelector('.sheet .actions');
+  if (actionsDiv) {
+    actionsDiv.style.display = 'flex';
+    actionsDiv.style.visibility = 'visible';
+  }
   
   // Show helpful callout with instructions
   if (els.callout && els.calloutText) {
@@ -686,12 +719,20 @@ function exitEditMode(apply = false) {
   els.overlay.classList.remove('edit-mode');
   document.querySelector('.cam-wrap')?.classList.remove('editing');
   els.sheet?.classList.remove('editing'); // Remove editing class from sheet
-  // Only show Adjust button if we have a valid quad
+  
+  // Show Adjust button (if we have a valid quad), hide Apply and Cancel buttons
   if (els.btnAdjust) {
     els.btnAdjust.hidden = !originalQuad;
+    els.btnAdjust.style.display = originalQuad ? '' : 'none';
   }
-  els.btnApply.hidden = true;
-  els.btnCancel.hidden = true;
+  if (els.btnApply) {
+    els.btnApply.hidden = true;
+    els.btnApply.style.display = 'none';
+  }
+  if (els.btnCancel) {
+    els.btnCancel.hidden = true;
+    els.btnCancel.style.display = 'none';
+  }
   
   // Hide edit mode callout
   if (els.callout) {
@@ -724,8 +765,21 @@ function exitEditMode(apply = false) {
   }
   
   // Restore action buttons
-  if (els.btnRetake) els.btnRetake.style.display = '';
-  if (els.btnSave) els.btnSave.style.display = '';
+  if (els.btnRetake) {
+    els.btnRetake.hidden = false;
+    els.btnRetake.style.display = '';
+  }
+  if (els.btnSave) {
+    els.btnSave.hidden = false;
+    els.btnSave.style.display = '';
+  }
+  
+  // Reset actions container
+  const actionsDiv = document.querySelector('.sheet .actions');
+  if (actionsDiv) {
+    actionsDiv.style.display = '';
+    actionsDiv.style.visibility = '';
+  }
   
   if (apply && editQuad) {
     // Convert edited overlay quad back to video coordinates
@@ -960,9 +1014,24 @@ function wire(){
   });
   
   // Corner adjustment buttons
-  els.btnAdjust.addEventListener('click', enterEditMode);
-  els.btnApply.addEventListener('click', ()=>exitEditMode(true));
-  els.btnCancel.addEventListener('click', ()=>exitEditMode(false));
+  if (els.btnAdjust) {
+    els.btnAdjust.addEventListener('click', enterEditMode);
+    console.log('✅ Edit button event listener attached');
+  }
+  if (els.btnApply) {
+    els.btnApply.addEventListener('click', ()=>{
+      console.log('✅ Apply button clicked');
+      exitEditMode(true);
+    });
+    console.log('✅ Apply button event listener attached');
+  }
+  if (els.btnCancel) {
+    els.btnCancel.addEventListener('click', ()=>{
+      console.log('✅ Cancel button clicked');
+      exitEditMode(false);
+    });
+    console.log('✅ Cancel button event listener attached');
+  }
 
   // Touch/mouse events for corner dragging
   // Use pointer events (modern, unified API)
