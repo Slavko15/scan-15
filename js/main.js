@@ -1,4 +1,4 @@
-// main.js (ES module) — Camera + UI + loop + capture + OCR + OpenCV loader
+// main.js (ES module) — Screen-based scanner app with 4 distinct screens
 
 import {
   drawOverlay,
@@ -19,90 +19,146 @@ import {
   superRes2x,
 } from './detector.js';
 
+// ------- Screen Management -------
+const SCREENS = {
+  CAPTURE: 'captureScreen',
+  PREVIEW: 'previewScreen',
+  EDIT: 'editScreen',
+  OCR: 'ocrScreen'
+};
+
+let currentScreen = SCREENS.CAPTURE;
+
+function showScreen(screenId, transition = 'fade') {
+  const screens = document.querySelectorAll('.screen');
+  const current = document.getElementById(currentScreen);
+  const next = document.getElementById(screenId);
+  
+  if (!next || currentScreen === screenId) return;
+  
+  // Handle transitions
+  if (transition === 'slide') {
+    next.classList.add('slide-enter');
+    current.classList.add('slide-exit');
+  }
+  
+  // Switch active states
+  current.classList.remove('active');
+  next.classList.add('active');
+  
+  // Clean up transition classes after animation
+  setTimeout(() => {
+    next.classList.remove('slide-enter');
+    current.classList.remove('slide-exit');
+  }, 300);
+  
+  currentScreen = screenId;
+  
+  // Screen-specific initialization
+  if (screenId === SCREENS.EDIT) {
+    enterEditMode();
+  } else if (screenId === SCREENS.CAPTURE) {
+    // Resume detection when returning to capture
+    if (!detectorRunning) {
+      detectorRunning = true;
+      requestAnimationFrame(loop);
+    }
+  }
+}
+
 // ------- Elements -------
 const els = {
+  // Capture screen
   cam: document.getElementById('cam'),
   overlay: document.getElementById('overlay'),
-  editFrame: document.getElementById('editFrame'),
   status: document.getElementById('status'),
-
   btnCapture: document.getElementById('btnCapture'),
   btnTorch: document.getElementById('btnTorch'),
-  btnAuto: document.getElementById('btnAuto'),
-  btnFocus: document.getElementById('btnFocus'),
-  btnOcr: document.getElementById('btnOcr'),
-
-  sheet: document.getElementById('sheet'),
-  preview: document.getElementById('preview'),
-  emptyPreview: document.getElementById('emptyPreview'),
-  btnRetake: document.getElementById('btnRetake'),
-  btnSave: document.getElementById('btnSave'),
-  btnAdjust: document.getElementById('btnAdjust'),
-  btnApply: document.getElementById('btnApply'),
-  btnCancel: document.getElementById('btnCancel'),
-
-  flash: document.getElementById('flash'),
-  backdrop: document.getElementById('backdrop'),
+  btnSettings: document.getElementById('btnSettings'),
   callout: document.getElementById('callout'),
   calloutText: document.getElementById('calloutText'),
-
+  flash: document.getElementById('flash'),
+  
+  // Preview screen
+  preview: document.getElementById('preview'),
+  previewStatus: document.getElementById('previewStatus'),
+  btnRetake: document.getElementById('btnRetake'),
+  btnEdit: document.getElementById('btnEdit'),
+  btnOcr: document.getElementById('btnOcr'),
+  btnSave: document.getElementById('btnSave'),
+  btnFilter: document.getElementById('btnFilter'),
+  filterMenu: document.getElementById('filterMenu'),
   fOriginal: document.getElementById('fOriginal'),
   fGray: document.getElementById('fGray'),
   fBinarize: document.getElementById('fBinarize'),
+  
+  // Edit screen
+  editFrame: document.getElementById('editFrame'),
+  editOverlay: document.getElementById('editOverlay'),
+  editStatus: document.getElementById('editStatus'),
+  editCallout: document.getElementById('editCallout'),
+  editCalloutText: document.getElementById('editCalloutText'),
+  btnCancelEdit: document.getElementById('btnCancelEdit'),
+  btnApplyEdit: document.getElementById('btnApplyEdit'),
+  
+  // OCR screen
+  ocrText: document.getElementById('ocrText'),
+  ocrStatus: document.getElementById('ocrStatus'),
+  btnBackFromOcr: document.getElementById('btnBackFromOcr'),
+  btnCopyOcr: document.getElementById('btnCopyOcr'),
+  btnShareOcr: document.getElementById('btnShareOcr'),
+  
+  // Settings modal
+  settingsModal: document.getElementById('settingsModal'),
+  btnCloseSettings: document.getElementById('btnCloseSettings'),
+  optAuto: document.getElementById('optAuto'),
+  optFocus: document.getElementById('optFocus'),
   optEnhance: document.getElementById('optEnhance'),
   optShadow: document.getElementById('optShadow'),
   optHiRes: document.getElementById('optHiRes'),
   optSR: document.getElementById('optSR'),
-
-  btnFilter: document.getElementById('btnFilter'),
-  filterMenu: document.getElementById('filterMenu'),
-  btnOptions: document.getElementById('btnOptions'),
-  optionsMenu: document.getElementById('optionsMenu'),
-
-  ocrText: document.getElementById('ocrText'),
 };
 
 // Loader overlay elements
 const elsLib = {
   loader: document.getElementById('libLoader'),
   status: document.getElementById('libStatus'),
-  hint:   document.getElementById('libHint'),
+  hint: document.getElementById('libHint'),
 };
+
 function setLibStatus(msg){ if(elsLib?.status) elsLib.status.textContent = msg; }
 function hideLib(){ if(elsLib?.loader) elsLib.loader.style.display = 'none'; }
 
 // ------- State -------
 let stream = null, track = null, detectorRunning = false;
-let lastQuad = null, smoothQuad = null, stableCount = 0, autoMode = false;
-let focusMode = 'continuous'; // 'continuous' or 'manual'
+let lastQuad = null, smoothQuad = null, stableCount = 0;
+let autoMode = false, focusMode = 'continuous';
 let detScale = { sx: 1, sy: 1 }, croppedCanvas = null;
 
 const SMOOTH_ALPHA = 0.18;
 let lockActive = false, lockFrames = 0;
 const LOCK_HYST = 18;
-let MAX_STEP_PX = 8; // set to 6 if you still see jitter
+let MAX_STEP_PX = 8;
 
-// detection canvas (reused)
+// Detection canvas (reused)
 const detCanvas = document.createElement('canvas');
 const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
 
-// Manual corner adjustment state
+// Edit mode state
 let editMode = false;
-let editQuad = null; // Quad in overlay coordinates for editing
-let originalQuad = null; // Quad in video coordinates before editing
-let originalFrameCanvas = null; // Original uncropped frame for edit mode display
+let editQuad = null;
+let originalQuad = null;
+let originalFrameCanvas = null;
 let activeCorner = -1;
-let activeEdge = -1; // Currently selected edge (0-3)
+let activeEdge = -1;
 let isDragging = false;
-let isDraggingEdge = false; // True when dragging an edge
-let edgeDragStart = null; // Store initial position when starting edge drag
-let resizeDebounceTimer = null;
-let lastVideoWidth = 0;
-let lastVideoHeight = 0;
-let visibleVideoBounds = null; // Cache visible video rectangle for edit mode constraints
+let isDraggingEdge = false;
+let edgeDragStart = null;
+let visibleVideoBounds = null;
 
-// filter UI
-let filterMode = 'gray'; // Default to grayscale
+// Filter state
+let filterMode = 'gray';
+
 function setFilter(mode){
   filterMode = mode;
   
@@ -122,7 +178,6 @@ function setFilter(mode){
 }
 
 // ------------ Camera ------------
-// Detect iOS for platform-specific handling
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || 
               (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -137,7 +192,6 @@ async function initCamera(){
     throw new Error('Insecure context');
   }
   
-  // iOS-specific: Inform user that camera permission is needed
   if(isIOS) {
     els.status.textContent = 'Requesting camera access…';
   }
@@ -151,10 +205,8 @@ async function initCamera(){
     } 
   };
 
-  // Enhanced constraints with autofocus for document scanning
-  // iOS Safari has better support for simplified constraints
   const videoConstraints = isIOS ? {
-    facingMode: 'environment', // iOS prefers exact match over ideal
+    facingMode: 'environment',
     width: { ideal: 1920 },
     height: { ideal: 1080 }
   } : {
@@ -162,7 +214,7 @@ async function initCamera(){
     width: { ideal: 1920 },
     height: { ideal: 1080 },
     focusMode: { ideal: 'continuous' },
-    focusDistance: { ideal: 0.5 } // Mid-range focus for documents
+    focusDistance: { ideal: 0.5 }
   };
 
   let s = await tryStream({ video: videoConstraints, audio: false });
@@ -183,18 +235,15 @@ async function initCamera(){
   }
 
   els.cam.srcObject = s;
-  // iOS Safari requires these attributes to be set for camera to work properly
   els.cam.setAttribute('playsinline', 'true');
   els.cam.setAttribute('autoplay', 'true');
-  els.cam.setAttribute('webkit-playsinline', 'true'); // Legacy iOS support
+  els.cam.setAttribute('webkit-playsinline', 'true');
   els.cam.muted = true;
   
-  // iOS requires explicit play() call and proper error handling
   try{ 
     await els.cam.play(); 
   } catch(playErr) {
     console.warn('Video play failed, attempting retry:', playErr);
-    // Sometimes iOS needs a small delay before play() works
     await new Promise(resolve => setTimeout(resolve, 100));
     try {
       await els.cam.play();
@@ -207,8 +256,7 @@ async function initCamera(){
   stream = s;
   track = s.getVideoTracks()[0];
   
-  // Apply initial focus settings for document scanning
-  await applyFocusMode('continuous');
+  await applyFocusMode(els.optFocus?.checked ? 'continuous' : 'manual');
   
   els.status.textContent = 'Camera ready';
 }
@@ -220,20 +268,12 @@ function loop(){
 
   const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
   
-  // Check if video dimensions are valid before proceeding
   if (vw === 0 || vh === 0) {
     requestAnimationFrame(loop);
     return;
   }
   
-  // Track video dimension changes to recalculate overlay
-  if (vw !== lastVideoWidth || vh !== lastVideoHeight) {
-    lastVideoWidth = vw;
-    lastVideoHeight = vh;
-    updateOverlayDimensions();
-  }
-  
-  const maxDim = 1440; // a bit larger to help pale edges
+  const maxDim = 1440;
   const scale = Math.min(1, maxDim/Math.max(vw,vh));
   const dw = Math.round(vw*scale), dh = Math.round(vh*scale);
   detScale = { sx: vw/dw, sy: vh/dh };
@@ -241,14 +281,6 @@ function loop(){
   detCanvas.width = dw; detCanvas.height = dh;
   detCtx.drawImage(els.cam, 0, 0, dw, dh);
   const src = cv.imread(detCanvas);
-
-  // DEBUG: show mask on overlay corner (comment out in production)
-if (window.__debugMasks){
-  const { brightMask, darkMask } = DetectorDebug.maskPolarityDebug(src);
-  const dbg = document.getElementById('overlay').getContext('2d');
-  const img = new ImageData(new Uint8ClampedArray(brightMask.data), brightMask.cols, brightMask.rows);
-  // ...draw small thumbnail etc.
-}
   
   const quad = findDocumentQuad(src);
 
@@ -266,15 +298,12 @@ if (window.__debugMasks){
       }
     }
 
-    // detection → video → overlay
     const overlayQuad = videoToOverlayPoints(
       smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })),
       els.cam, els.overlay
     );
-    // Don't update overlay if in edit mode
-    if (!editMode) {
-      drawOverlay(els.overlay, overlayQuad, stableCount, false, -1, null, -1);
-    }
+    
+    drawOverlay(els.overlay, overlayQuad, stableCount, false, -1, null, -1);
 
     const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
     lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
@@ -286,7 +315,6 @@ if (window.__debugMasks){
       els.callout.hidden = false;
       let message = cand.ok ? 'Hold steady…' : cand.reason;
       
-      // Add focus indicator when in continuous mode
       if(focusMode === 'continuous' && cand.ok){
         message = '🎯 Focusing… ' + message;
         els.callout.classList.add('focusing');
@@ -303,9 +331,7 @@ if (window.__debugMasks){
       stableCount = 0;
     }
   } else {
-    if (!editMode) {
-      drawOverlay(els.overlay, null, 0, false, -1, null, -1);
-    }
+    drawOverlay(els.overlay, null, 0, false, -1, null, -1);
     stableCount = 0; lastQuad = null; smoothQuad = null; lockActive = false; lockFrames = 0;
     if(els.callout) els.callout.hidden = true;
   }
@@ -316,7 +342,6 @@ if (window.__debugMasks){
 
 // ------------ Capture / filters / OCR ------------
 async function captureWithQuad(quad){
-  // Store original quad for potential editing
   originalQuad = quad ? quad.map(p => ({x: p.x, y: p.y})) : null;
   
   if(els.flash){
@@ -330,8 +355,6 @@ async function captureWithQuad(quad){
   const sctx = srcCanvas.getContext('2d', { willReadFrequently:true });
   sctx.drawImage(els.cam, 0, 0, vw, vh);
 
-  // Store original uncropped frame for edit mode
-  // This allows users to see the exact frame they captured when editing corners
   originalFrameCanvas = document.createElement('canvas');
   originalFrameCanvas.width = vw;
   originalFrameCanvas.height = vh;
@@ -339,11 +362,9 @@ async function captureWithQuad(quad){
   origCtx.drawImage(srcCanvas, 0, 0);
 
   if(!quad || !quad.every(p => p && typeof p.x === 'number' && typeof p.y === 'number')){
-    // No valid quad detected, use full image
     croppedCanvas = srcCanvas;
   } else {
     try {
-      // Calculate dimensions based on quad edges
       const wTop = Math.hypot(quad[1].x-quad[0].x, quad[1].y-quad[0].y);
       const wBot = Math.hypot(quad[2].x-quad[3].x, quad[2].y-quad[3].y);
       const hLeft = Math.hypot(quad[3].x-quad[0].x, quad[3].y-quad[0].y);
@@ -351,7 +372,6 @@ async function captureWithQuad(quad){
       const dstW = Math.round(Math.max(wTop, wBot));
       const dstH = Math.round(Math.max(hLeft, hRight));
       
-      // Validate dimensions
       if (dstW <= 0 || dstH <= 0 || dstW > 10000 || dstH > 10000) {
         console.warn('Invalid crop dimensions, using full image');
         croppedCanvas = srcCanvas;
@@ -362,18 +382,17 @@ async function captureWithQuad(quad){
 
         const srcMat = cv.imread(srcCanvas), dstMat = new cv.Mat();
         
-        // Ensure quad points are ordered: TL, TR, BR, BL
         const srcPts = cv.matFromArray(4,1,cv.CV_32FC2,[
-          quad[0].x, quad[0].y,  // Top-left
-          quad[1].x, quad[1].y,  // Top-right
-          quad[2].x, quad[2].y,  // Bottom-right
-          quad[3].x, quad[3].y   // Bottom-left
+          quad[0].x, quad[0].y,
+          quad[1].x, quad[1].y,
+          quad[2].x, quad[2].y,
+          quad[3].x, quad[3].y
         ]);
         const dstPts = cv.matFromArray(4,1,cv.CV_32FC2,[
-          0, 0,           // Top-left
-          dstW, 0,        // Top-right
-          dstW, dstH,     // Bottom-right
-          0, dstH         // Bottom-left
+          0, 0,
+          dstW, 0,
+          dstW, dstH,
+          0, dstH
         ]);
         
         const M = cv.getPerspectiveTransform(srcPts, dstPts);
@@ -409,25 +428,13 @@ async function captureWithQuad(quad){
   els.preview.width = croppedCanvas.width;
   els.preview.height= croppedCanvas.height;
   renderPreview();
-  els.sheet.hidden = false;
-  if(els.backdrop) els.backdrop.hidden = false;
   
-  // Hide empty preview message when we have a capture
-  if(els.emptyPreview) els.emptyPreview.classList.add('hidden');
+  // Pause detection while in preview
+  detectorRunning = false;
   
-  // Make sheet fullscreen when showing captured content
-  if(els.sheet) els.sheet.classList.add('fullscreen');
-  
-  // Show Adjust button only if we have a quad
-  if (els.btnAdjust) {
-    els.btnAdjust.hidden = !originalQuad;
-  }
-  
-  // Clear and hide OCR text when new capture happens
-  if (els.ocrText) {
-    els.ocrText.value = '';
-    els.ocrText.classList.remove('visible');
-  }
+  // Show preview screen
+  showScreen(SCREENS.PREVIEW, 'slide');
+  els.previewStatus.textContent = 'Document captured';
 }
 
 function renderPreview(){
@@ -459,54 +466,46 @@ let tWorker = null;
 async function runOcr(){
   if(!croppedCanvas) return;
   
-  // If OCR text is already visible and has content, hide it (toggle behavior)
-  if(els.ocrText.classList.contains('visible') && els.ocrText.value.trim()){
-    els.ocrText.classList.remove('visible');
-    els.status.textContent = 'OCR text hidden';
-    return;
-  }
-  
   try{
-    els.status.textContent = tWorker ? 'OCR recognizing…' : 'OCR loading…';
+    els.ocrStatus.textContent = tWorker ? 'Recognizing text…' : 'Loading OCR…';
     if(!tWorker){
       tWorker = await Tesseract.createWorker('eng', 1);
       await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' });
     }
     const { data:{ text } } = await tWorker.recognize(croppedCanvas);
     els.ocrText.value = text.trim();
-    els.ocrText.classList.add('visible'); // Show OCR text
-    els.status.textContent = 'OCR done';
-  }catch{
-    els.status.textContent = 'OCR error';
+    els.ocrStatus.textContent = 'Text recognized';
+    
+    // Show OCR screen
+    showScreen(SCREENS.OCR, 'slide');
+  }catch(err){
+    console.error('OCR error:', err);
+    els.ocrStatus.textContent = 'OCR failed';
   }
 }
 
-// Focus mode control for document scanning
+// Focus mode control
 async function applyFocusMode(mode){
   try{
     if(!track) return;
     const caps = track.getCapabilities?.();
     
-    // Check if focus modes are supported
     if(!caps?.focusMode && !caps?.focusDistance){
       console.log('Focus control not supported on this device');
-      focusMode = mode; // Update state even if not supported for UI consistency
+      focusMode = mode;
       return;
     }
     
     const constraints = { advanced: [] };
     
     if(mode === 'continuous'){
-      // Continuous autofocus for document scanning
       if(caps?.focusMode && caps.focusMode.includes('continuous')){
         constraints.advanced.push({ focusMode: 'continuous' });
       }
       if(caps?.focusDistance){
-        // Set mid-range focus distance ideal for documents (30-50cm)
         constraints.advanced.push({ focusDistance: 0.5 });
       }
     } else if(mode === 'manual'){
-      // Manual focus mode
       if(caps?.focusMode && caps.focusMode.includes('manual')){
         constraints.advanced.push({ focusMode: 'manual' });
       }
@@ -516,29 +515,14 @@ async function applyFocusMode(mode){
       await track.applyConstraints(constraints);
     }
     
-    // Always update the focus mode state for UI consistency
     focusMode = mode;
   }catch(e){
     console.warn('Focus mode update failed:', e);
-    // Still update the mode for UI consistency even on error
     focusMode = mode;
   }
 }
 
-async function toggleFocusMode(){
-  const newMode = focusMode === 'continuous' ? 'manual' : 'continuous';
-  await applyFocusMode(newMode);
-  
-  // Update button state
-  if(els.btnFocus){
-    els.btnFocus.classList.toggle('primary', focusMode === 'continuous');
-  }
-  
-  const modeText = focusMode === 'continuous' ? 'Auto-focus' : 'Manual';
-  els.status.textContent = `Focus: ${modeText}`;
-}
-
-// Torch + Save
+// Torch
 async function toggleTorch(){
   try{
     if(!track) return;
@@ -551,33 +535,28 @@ async function toggleTorch(){
     els.status.textContent = 'Torch toggle failed';
   }
 }
+
+// Save
 function saveJpg(){
   if(!croppedCanvas) return;
   
-  // Apply the current filter before saving
   let canvasToSave = croppedCanvas;
   
   if(filterMode !== 'original'){
-    // Create a temporary canvas to apply the filter
     const tempCanvas = document.createElement('canvas');
     tempCanvas.width = croppedCanvas.width;
     tempCanvas.height = croppedCanvas.height;
-    const tempCtx = tempCanvas.getContext('2d');
     
     if(filterMode === 'gray'){
-      // Apply grayscale filter
       const src = cv.imread(croppedCanvas);
       const gray = new cv.Mat();
       const rgba = new cv.Mat();
       cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
       cv.cvtColor(gray, rgba, cv.COLOR_GRAY2RGBA);
       cv.imshow(tempCanvas, rgba);
-      src.delete();
-      gray.delete();
-      rgba.delete();
+      src.delete(); gray.delete(); rgba.delete();
       canvasToSave = tempCanvas;
     } else if(filterMode === 'binary'){
-      // Apply binarize filter
       const src = cv.imread(croppedCanvas);
       const gray = new cv.Mat();
       const binary = new cv.Mat();
@@ -586,10 +565,7 @@ function saveJpg(){
       cv.adaptiveThreshold(gray, binary, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 21, 10);
       cv.cvtColor(binary, rgba, cv.COLOR_GRAY2RGBA);
       cv.imshow(tempCanvas, rgba);
-      src.delete();
-      gray.delete();
-      binary.delete();
-      rgba.delete();
+      src.delete(); gray.delete(); binary.delete(); rgba.delete();
       canvasToSave = tempCanvas;
     }
   }
@@ -598,174 +574,61 @@ function saveJpg(){
   a.download = 'scan.jpg';
   a.href = canvasToSave.toDataURL('image/jpeg', 0.9);
   a.click();
-  if(els.backdrop) els.backdrop.hidden = true;
+  els.previewStatus.textContent = 'Saved!';
 }
 
-// ------------ Manual Corner Adjustment ------------
+// ------------ Edit Mode ------------
 function enterEditMode() {
-  if (!originalQuad) return;
+  if (!originalQuad || !originalFrameCanvas) return;
   
-  // Verify buttons exist
-  if (!els.btnApply || !els.btnCancel) {
-    console.error('❌ Apply or Cancel buttons not found in DOM');
-    return;
-  }
-  
-  console.log('🔧 Entering edit mode...');
   editMode = true;
-  detectorRunning = false; // Pause detection while editing
   
-  // Calculate and cache visible video bounds for constraining corners
-  visibleVideoBounds = getVisibleVideoRect(els.cam, els.overlay);
+  // Calculate visible video bounds
+  visibleVideoBounds = getVisibleVideoRect(els.cam, els.editOverlay);
   if (!visibleVideoBounds) {
-    console.error('❌ Could not calculate visible video bounds');
+    console.error('Could not calculate visible video bounds');
     editMode = false;
-    detectorRunning = true;
     return;
   }
-  console.log('📐 Visible video bounds:', visibleVideoBounds);
   
-  // Convert original quad to overlay coordinates for editing
-  editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
+  // Convert original quad to overlay coordinates
+  editQuad = videoToOverlayPoints(originalQuad, els.cam, els.editOverlay);
   
-  // Validate that all corners are within reasonable bounds
-  // If any corner is outside visible area, clamp it to visible bounds with margin
-  const margin = 10; // Small margin from edge
-  let clampedCount = 0;
-  editQuad = editQuad.map((p, idx) => {
-    const origX = p.x, origY = p.y;
-    const clampedX = Math.max(visibleVideoBounds.offsetX + margin, 
-                Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x));
-    const clampedY = Math.max(visibleVideoBounds.offsetY + margin, 
-                Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y));
-    
-    if (origX !== clampedX || origY !== clampedY) {
-      clampedCount++;
-      console.log(`📍 Corner ${idx + 1} was at edge - adjusted from (${origX.toFixed(1)}, ${origY.toFixed(1)}) to (${clampedX.toFixed(1)}, ${clampedY.toFixed(1)})`);
-    }
-    
-    return { x: clampedX, y: clampedY };
-  });
+  // Clamp corners to visible bounds
+  const margin = 10;
+  editQuad = editQuad.map(p => ({
+    x: Math.max(visibleVideoBounds.offsetX + margin, 
+                Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x)),
+    y: Math.max(visibleVideoBounds.offsetY + margin, 
+                Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y))
+  }));
   
-  if (clampedCount > 0) {
-    console.log(`⚠️  ${clampedCount} corner(s) were near/beyond edges and have been adjusted to visible area`);
-  }
+  // Display frozen frame
+  const vw = originalFrameCanvas.width;
+  const vh = originalFrameCanvas.height;
+  els.editFrame.width = vw;
+  els.editFrame.height = vh;
+  const ctx = els.editFrame.getContext('2d');
+  ctx.drawImage(originalFrameCanvas, 0, 0);
   
-  // Display frozen original frame instead of live camera
-  // This ensures edit dots align perfectly with the captured document
-  if (els.editFrame && originalFrameCanvas) {
-    const vw = originalFrameCanvas.width;
-    const vh = originalFrameCanvas.height;
-    els.editFrame.width = vw;
-    els.editFrame.height = vh;
-    const ctx = els.editFrame.getContext('2d');
-    ctx.drawImage(originalFrameCanvas, 0, 0);
-    els.editFrame.style.display = 'block'; // Show frozen frame
+  // Setup edit overlay dimensions
+  updateOverlayDimensions(els.editOverlay);
+  
+  // Show helpful callout
+  if (els.editCallout && els.editCalloutText) {
+    els.editCallout.hidden = false;
+    els.editCalloutText.textContent = 'Drag corners or edges to adjust document';
   }
   
-  // Hide live camera feed during edit mode
-  if (els.cam) {
-    els.cam.style.opacity = '0';
-  }
-  
-  // Update UI
-  els.overlay.style.pointerEvents = 'auto';
-  els.overlay.classList.add('edit-mode');
-  document.querySelector('.cam-wrap')?.classList.add('editing');
-  els.sheet?.classList.add('editing'); // Add editing class to sheet for proper z-index
-  
-  // Hide Adjust button, show Apply and Cancel buttons
-  if (els.btnAdjust) {
-    els.btnAdjust.hidden = true;
-    els.btnAdjust.style.display = 'none';
-  }
-  if (els.btnApply) {
-    els.btnApply.removeAttribute('hidden'); // Remove hidden attribute first
-    els.btnApply.style.display = 'inline-block';
-    console.log('✅ Apply button shown');
-  }
-  if (els.btnCancel) {
-    els.btnCancel.removeAttribute('hidden'); // Remove hidden attribute first
-    els.btnCancel.style.display = 'inline-block';
-    console.log('✅ Cancel button shown');
-  }
-  
-  // Make sheet completely transparent in edit mode - only keep buttons visible
-  if (els.sheet) {
-    els.sheet.style.background = 'transparent';
-    els.sheet.style.pointerEvents = 'none'; // Allow clicking through sheet to camera
-  }
-  
-  // Hide all preview content
-  if (els.preview) {
-    els.preview.style.display = 'none';
-  }
-  if (els.emptyPreview) {
-    els.emptyPreview.style.display = 'none';
-  }
-  
-  // Hide filters, OCR, and OCR button during edit
-  if (els.filterMenu?.parentElement) {
-    els.filterMenu.parentElement.style.display = 'none';
-  }
-  if (els.optionsMenu?.parentElement) {
-    els.optionsMenu.parentElement.style.display = 'none';
-  }
-  if (els.ocrText) {
-    els.ocrText.classList.remove('visible');
-    els.ocrText.style.display = 'none';
-  }
-  if (els.btnOcr) {
-    els.btnOcr.hidden = true;
-  }
-  
-  // Full-screen black dimmer backdrop
-  if (els.backdrop) {
-    els.backdrop.hidden = false;
-    els.backdrop.style.opacity = '1';
-    els.backdrop.style.background = 'rgba(0, 0, 0, 0.7)'; // Darker full-screen dimmer
-    els.backdrop.style.pointerEvents = 'none'; // Allow clicking through to camera
-    els.backdrop.style.zIndex = '16'; // Above sheet, below overlay and buttons
-  }
-  
-  // Hide non-edit action buttons
-  if (els.btnRetake) {
-    els.btnRetake.hidden = true;
-    els.btnRetake.style.display = 'none';
-  }
-  if (els.btnSave) {
-    els.btnSave.hidden = true;
-    els.btnSave.style.display = 'none';
-  }
-  
-  // Make actions container remain interactive (keep absolute positioning inside fixed parent)
-  const actionsDiv = document.querySelector('.sheet .actions');
-  if (actionsDiv) {
-    actionsDiv.style.display = 'flex';
-    actionsDiv.style.visibility = 'visible';
-    actionsDiv.style.pointerEvents = 'auto'; // Keep buttons clickable
-    actionsDiv.style.zIndex = '20'; // Above all other elements
-  }
-  
-  // Show helpful callout with instructions
-  if (els.callout && els.calloutText) {
-    els.callout.hidden = false;
-    els.callout.classList.add('edit-hint');
-    els.calloutText.textContent = '✏️ Drag corners or edges to adjust document';
-  }
-  
-  // Redraw overlay in edit mode
-  drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
-  
-  // Start animation loop for edit mode to show pulsing handles
+  // Start edit mode animation loop
   function editModeLoop() {
     if (!editMode || !editQuad) return;
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
+    drawOverlay(els.editOverlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
     requestAnimationFrame(editModeLoop);
   }
   requestAnimationFrame(editModeLoop);
   
-  els.status.textContent = 'Edit mode: Drag corners or edges to adjust';
+  els.editStatus.textContent = 'Drag corners to adjust';
 }
 
 function exitEditMode(apply = false) {
@@ -776,195 +639,91 @@ function exitEditMode(apply = false) {
   activeEdge = -1;
   edgeDragStart = null;
   
-  // Hide frozen frame and restore live camera
-  if (els.editFrame) {
-    els.editFrame.style.display = 'none';
-  }
-  if (els.cam) {
-    els.cam.style.opacity = ''; // Restore live camera feed
-  }
-  
-  // Update UI
-  els.overlay.style.pointerEvents = 'none';
-  els.overlay.classList.remove('edit-mode');
-  document.querySelector('.cam-wrap')?.classList.remove('editing');
-  els.sheet?.classList.remove('editing'); // Remove editing class from sheet
-  
-  // Show Adjust button (if we have a valid quad), hide Apply and Cancel buttons
-  if (els.btnAdjust) {
-    els.btnAdjust.hidden = !originalQuad;
-    els.btnAdjust.style.display = originalQuad ? '' : 'none';
-  }
-  if (els.btnApply) {
-    els.btnApply.hidden = true;
-    els.btnApply.style.display = 'none';
-  }
-  if (els.btnCancel) {
-    els.btnCancel.hidden = true;
-    els.btnCancel.style.display = 'none';
-  }
-  
-  // Hide edit mode callout
-  if (els.callout) {
-    els.callout.classList.remove('edit-hint');
-    els.callout.hidden = true;
-  }
-  
-  // Restore preview and UI elements
-  if (els.sheet) {
-    els.sheet.style.background = '';
-    els.sheet.style.pointerEvents = '';
-  }
-  
-  if (els.preview) {
-    els.preview.style.display = '';
-  }
-  if (els.emptyPreview) {
-    els.emptyPreview.style.display = '';
-  }
-  if (els.filterMenu?.parentElement) {
-    els.filterMenu.parentElement.style.display = '';
-  }
-  if (els.optionsMenu?.parentElement) {
-    els.optionsMenu.parentElement.style.display = '';
-  }
-  if (els.ocrText) {
-    els.ocrText.style.display = '';
-  }
-  if (els.btnOcr) {
-    els.btnOcr.hidden = false;
-  }
-  if (els.backdrop) {
-    els.backdrop.style.opacity = '';
-    els.backdrop.style.background = '';
-    els.backdrop.style.pointerEvents = '';
-    els.backdrop.style.zIndex = '';
-  }
-  
-  // Restore action buttons
-  if (els.btnRetake) {
-    els.btnRetake.hidden = false;
-    els.btnRetake.style.display = '';
-  }
-  if (els.btnSave) {
-    els.btnSave.hidden = false;
-    els.btnSave.style.display = '';
-  }
-  
-  // Reset actions container
-  const actionsDiv = document.querySelector('.sheet .actions');
-  if (actionsDiv) {
-    actionsDiv.style.display = '';
-    actionsDiv.style.visibility = '';
-    actionsDiv.style.pointerEvents = '';
-    actionsDiv.style.zIndex = '';
-  }
-  
   if (apply && editQuad) {
     // Convert edited overlay quad back to video coordinates
-    const visibleRect = getVisibleVideoRect(els.cam, els.overlay);
+    const visibleRect = getVisibleVideoRect(els.cam, els.editOverlay);
     if (visibleRect) {
       const adjustedQuad = editQuad.map(p => ({
         x: (p.x - visibleRect.offsetX) / visibleRect.scaleX,
         y: (p.y - visibleRect.offsetY) / visibleRect.scaleY
       }));
       
-      // Re-crop with adjusted quad
       originalQuad = adjustedQuad;
-      els.status.textContent = 'Applying changes...';
-      captureWithQuad(adjustedQuad);
+      els.previewStatus.textContent = 'Applying changes...';
+      
+      // Re-crop with adjusted quad
+      captureWithQuad(adjustedQuad).then(() => {
+        // Return to preview screen after applying
+        showScreen(SCREENS.PREVIEW, 'slide');
+      });
     }
   } else {
-    els.status.textContent = 'Edit cancelled';
+    // Return to preview without changes
+    showScreen(SCREENS.PREVIEW, 'slide');
+    els.previewStatus.textContent = 'Edit cancelled';
   }
   
   editQuad = null;
-  visibleVideoBounds = null; // Clear cached bounds
-  detectorRunning = true; // Resume detection
-  requestAnimationFrame(loop);
+  visibleVideoBounds = null;
 }
 
-function updateOverlayDimensions() {
-  // Recalculate overlay canvas dimensions accounting for device pixel ratio
-  const rect = els.overlay.getBoundingClientRect();
+function updateOverlayDimensions(overlayEl) {
+  const rect = overlayEl.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   
-  // Only update if dimensions actually changed to prevent unnecessary canvas resets
   const newWidth = rect.width * dpr;
   const newHeight = rect.height * dpr;
   
-  if (els.overlay.width !== newWidth || els.overlay.height !== newHeight) {
-    els.overlay.width = newWidth;
-    els.overlay.height = newHeight;
-    els.overlay.style.width = rect.width + 'px';
-    els.overlay.style.height = rect.height + 'px';
+  if (overlayEl.width !== newWidth || overlayEl.height !== newHeight) {
+    overlayEl.width = newWidth;
+    overlayEl.height = newHeight;
+    overlayEl.style.width = rect.width + 'px';
+    overlayEl.style.height = rect.height + 'px';
   }
 }
 
-// Handle pointer events for corner and edge dragging
-function handlePointerStart(e) {
+// Edit mode pointer handlers
+function handleEditPointerStart(e) {
   if (!editMode || !editQuad) return;
   
   e.preventDefault();
   e.stopPropagation();
   
-  const rect = els.overlay.getBoundingClientRect();
+  const rect = els.editOverlay.getBoundingClientRect();
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // First, check for corners (priority over edges)
   const cornerThreshold = e.touches ? 80 : 60;
   activeCorner = findNearestCorner(editQuad, x, y, cornerThreshold);
   
   if (activeCorner >= 0) {
-    // Corner detected - drag corner
     isDragging = true;
     isDraggingEdge = false;
     activeEdge = -1;
-    els.overlay.classList.add('dragging-corner');
-    els.overlay.classList.remove('dragging-edge');
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, -1);
     const cornerNames = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
-    els.status.textContent = `Adjusting ${cornerNames[activeCorner]} corner`;
+    els.editStatus.textContent = `Adjusting ${cornerNames[activeCorner]} corner`;
   } else {
-    // No corner detected, check for edges
     const edgeThreshold = e.touches ? 40 : 30;
     activeEdge = findNearestEdge(editQuad, x, y, edgeThreshold);
     
     if (activeEdge >= 0) {
-      // Edge detected - drag edge
       isDragging = false;
       isDraggingEdge = true;
       activeCorner = -1;
       edgeDragStart = { x, y };
-      els.overlay.classList.add('dragging-edge');
-      els.overlay.classList.remove('dragging-corner');
-      drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds, activeEdge);
       const edgeNames = ['top edge', 'right edge', 'bottom edge', 'left edge'];
-      els.status.textContent = `Adjusting ${edgeNames[activeEdge]}`;
+      els.editStatus.textContent = `Adjusting ${edgeNames[activeEdge]}`;
     }
   }
 }
 
-function handlePointerMove(e) {
+function handleEditPointerMove(e) {
   if (!editMode || !editQuad) return;
   
-  const rect = els.overlay.getBoundingClientRect();
+  const rect = els.editOverlay.getBoundingClientRect();
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // Update cursor if hovering (mouse only, not dragging)
-  if (!isDragging && !isDraggingEdge && !e.touches) {
-    const nearCorner = findNearestCorner(editQuad, x, y, 60);
-    if (nearCorner >= 0) {
-      els.overlay.style.cursor = 'grab';
-    } else {
-      const nearEdge = findNearestEdge(editQuad, x, y, 30);
-      els.overlay.style.cursor = nearEdge >= 0 ? 'move' : 'default';
-    }
-  }
-  
-  // Handle corner dragging
   if (isDragging && activeCorner >= 0) {
     e.preventDefault();
     e.stopPropagation();
@@ -981,30 +740,19 @@ function handlePointerMove(e) {
         x: Math.max(minX, Math.min(maxX, x)),
         y: Math.max(minY, Math.min(maxY, y))
       };
-    } else {
-      editQuad[activeCorner] = {
-        x: Math.max(margin, Math.min(rect.width - margin, x)),
-        y: Math.max(margin, Math.min(rect.height - margin, y))
-      };
     }
-    
-    drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, -1);
   }
   
-  // Handle edge dragging
   if (isDraggingEdge && activeEdge >= 0 && edgeDragStart) {
     e.preventDefault();
     e.stopPropagation();
     
-    // Calculate drag delta
     const dx = x - edgeDragStart.x;
     const dy = y - edgeDragStart.y;
     
-    // Get the two corners of this edge
     const c1Index = activeEdge;
     const c2Index = (activeEdge + 1) % 4;
     
-    // Move both corners by the same delta
     const margin = 10;
     const newCorners = [c1Index, c2Index].map(idx => {
       const newX = editQuad[idx].x + dx;
@@ -1020,26 +768,18 @@ function handlePointerMove(e) {
           x: Math.max(minX, Math.min(maxX, newX)),
           y: Math.max(minY, Math.min(maxY, newY))
         };
-      } else {
-        return {
-          x: Math.max(margin, Math.min(rect.width - margin, newX)),
-          y: Math.max(margin, Math.min(rect.height - margin, newY))
-        };
       }
+      return { x: newX, y: newY };
     });
     
-    // Apply new positions
     editQuad[c1Index] = newCorners[0];
     editQuad[c2Index] = newCorners[1];
     
-    // Update drag start for next frame
     edgeDragStart = { x, y };
-    
-    drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds, activeEdge);
   }
 }
 
-function handlePointerEnd(e) {
+function handleEditPointerEnd(e) {
   if (!editMode || !editQuad) return;
   
   if (isDragging || isDraggingEdge) {
@@ -1047,105 +787,62 @@ function handlePointerEnd(e) {
     e.stopPropagation();
   }
   
-  const wasActive = isDragging || isDraggingEdge;
-  
   isDragging = false;
   isDraggingEdge = false;
   activeCorner = -1;
   activeEdge = -1;
   edgeDragStart = null;
   
-  // Remove dragging classes
-  els.overlay.classList.remove('dragging-corner');
-  els.overlay.classList.remove('dragging-edge');
-  
-  if (editQuad) {
-    drawOverlay(els.overlay, editQuad, 0, true, -1, visibleVideoBounds, -1);
-    if (wasActive) {
-      els.status.textContent = 'Drag corners or edges to adjust, then tap Apply';
-    }
-  }
-  
-  els.overlay.style.cursor = 'default';
+  els.editStatus.textContent = 'Drag corners to adjust, then tap Apply';
 }
 
 // ------------ Wire & Boot ------------
 function wire(){
-  els.btnCapture.addEventListener('click', ()=>{
+  // Capture screen
+  els.btnCapture?.addEventListener('click', ()=>{
     const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : lastQuad;
     captureWithQuad(q);
   });
-  els.btnRetake.addEventListener('click', ()=>{
-    // Exit edit mode first if active
-    if(editMode) {
-      exitEditMode(false);
-    }
-    // Keep preview sheet visible but show empty state
-    // els.sheet.hidden = true; // Changed: keep it visible
-    // if(els.backdrop) els.backdrop.hidden = true; // Changed: keep backdrop
-    // Clear the cropped canvas
+  
+  els.btnTorch?.addEventListener('click', toggleTorch);
+  
+  els.btnSettings?.addEventListener('click', ()=>{
+    els.settingsModal.hidden = false;
+  });
+  
+  // Preview screen
+  els.btnRetake?.addEventListener('click', ()=>{
     croppedCanvas = null;
     originalQuad = null;
-    
-    // Clear stored original frame for edit mode
     originalFrameCanvas = null;
-    
-    // Clear and hide OCR text
-    if(els.ocrText) {
-      els.ocrText.value = '';
-      els.ocrText.classList.remove('visible');
-    }
-    
-    // Show empty preview message again
-    if(els.emptyPreview) els.emptyPreview.classList.remove('hidden');
-    
-    // Remove fullscreen mode to show split view
-    if(els.sheet) els.sheet.classList.remove('fullscreen');
-    
-    // Clear the preview canvas
-    if(els.preview) {
-      const ctx = els.preview.getContext('2d');
-      ctx.clearRect(0, 0, els.preview.width, els.preview.height);
-    }
-    
-    // Resume detector if not already running
-    if(!detectorRunning) {
-      detectorRunning = true;
-      requestAnimationFrame(loop);
-    }
+    showScreen(SCREENS.CAPTURE, 'slide');
     els.status.textContent = 'Ready to capture';
   });
-  els.btnSave.addEventListener('click', saveJpg);
-  els.btnTorch.addEventListener('click', toggleTorch);
-  els.btnFocus?.addEventListener('click', toggleFocusMode);
-  els.btnAuto.addEventListener('click', ()=>{
-    autoMode = !autoMode;
-    els.btnAuto.classList.toggle('primary', autoMode);
-    els.status.textContent = autoMode ? 'Auto-capture: On' : 'Auto-capture: Off';
+  
+  els.btnEdit?.addEventListener('click', ()=>{
+    if (originalQuad) {
+      showScreen(SCREENS.EDIT, 'slide');
+    } else {
+      els.previewStatus.textContent = 'No quad to edit';
+    }
   });
+  
   els.btnOcr?.addEventListener('click', runOcr);
-
-  // Filter dropdown toggle
+  els.btnSave?.addEventListener('click', saveJpg);
+  
+  // Filter dropdown
   els.btnFilter?.addEventListener('click', (e)=>{
     e.stopPropagation();
     const isHidden = els.filterMenu.hidden;
-    // Close options menu when opening filter menu
-    if(isHidden && els.optionsMenu) {
-      els.optionsMenu.hidden = true;
-      if(els.btnOptions) els.btnOptions.textContent = 'Options ▾';
-    }
     els.filterMenu.hidden = !isHidden;
-    // Update arrow in button text
     const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Whiteboard' : 'B&W';
     els.btnFilter.textContent = `Filter: ${currentFilter} ${isHidden ? '▴' : '▾'}`;
   });
-
-  // Filter selection
+  
   els.fOriginal?.addEventListener('click', ()=>{ setFilter('original'); els.filterMenu.hidden = true; });
   els.fGray?.addEventListener('click', ()=>{ setFilter('gray'); els.filterMenu.hidden = true; });
   els.fBinarize?.addEventListener('click', ()=>{ setFilter('binary'); els.filterMenu.hidden = true; });
-
-  // Close filter dropdown when clicking outside
+  
   document.addEventListener('click', (e)=>{
     if(els.filterMenu && !els.filterMenu.hidden && 
        !els.filterMenu.contains(e.target) && 
@@ -1155,152 +852,95 @@ function wire(){
       els.btnFilter.textContent = `Filter: ${currentFilter} ▾`;
     }
   });
-
-  // Options dropdown toggle
-  els.btnOptions?.addEventListener('click', (e)=>{
-    e.stopPropagation();
-    const isHidden = els.optionsMenu.hidden;
-    // Close filter menu when opening options menu
-    if(isHidden && els.filterMenu) {
-      els.filterMenu.hidden = true;
-      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Whiteboard' : 'B&W';
-      if(els.btnFilter) els.btnFilter.textContent = `Filter: ${currentFilter} ▾`;
+  
+  // Edit screen
+  els.btnCancelEdit?.addEventListener('click', ()=> exitEditMode(false));
+  els.btnApplyEdit?.addEventListener('click', ()=> exitEditMode(true));
+  
+  // Edit overlay pointer events
+  els.editOverlay?.addEventListener('pointerdown', handleEditPointerStart);
+  els.editOverlay?.addEventListener('pointermove', handleEditPointerMove);
+  els.editOverlay?.addEventListener('pointerup', handleEditPointerEnd);
+  els.editOverlay?.addEventListener('pointercancel', handleEditPointerEnd);
+  
+  els.editOverlay?.addEventListener('touchstart', handleEditPointerStart, { passive: false });
+  els.editOverlay?.addEventListener('touchmove', handleEditPointerMove, { passive: false });
+  els.editOverlay?.addEventListener('touchend', handleEditPointerEnd, { passive: false });
+  els.editOverlay?.addEventListener('touchcancel', handleEditPointerEnd, { passive: false });
+  
+  // OCR screen
+  els.btnBackFromOcr?.addEventListener('click', ()=>{
+    showScreen(SCREENS.PREVIEW, 'slide');
+  });
+  
+  els.btnCopyOcr?.addEventListener('click', async ()=>{
+    try {
+      await navigator.clipboard.writeText(els.ocrText.value);
+      els.ocrStatus.textContent = 'Text copied!';
+      setTimeout(() => els.ocrStatus.textContent = '', 2000);
+    } catch (err) {
+      console.error('Copy failed:', err);
+      els.ocrStatus.textContent = 'Copy failed';
     }
-    els.optionsMenu.hidden = !isHidden;
-    if(!isHidden){
-      els.btnOptions.textContent = 'Options ▾';
+  });
+  
+  els.btnShareOcr?.addEventListener('click', async ()=>{
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Scanned Text',
+          text: els.ocrText.value
+        });
+        els.ocrStatus.textContent = 'Shared!';
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          console.error('Share failed:', err);
+          els.ocrStatus.textContent = 'Share failed';
+        }
+      }
     } else {
-      els.btnOptions.textContent = 'Options ▴';
-    }
-  });
-
-  // Close dropdown when clicking outside
-  document.addEventListener('click', (e)=>{
-    if(els.optionsMenu && !els.optionsMenu.hidden && 
-       !els.optionsMenu.contains(e.target) && 
-       e.target !== els.btnOptions){
-      els.optionsMenu.hidden = true;
-      els.btnOptions.textContent = 'Options ▾';
-    }
-  });
-
-  // Keep dropdown open when clicking checkboxes
-  els.optionsMenu?.addEventListener('click', (e)=>{
-    if(e.target.tagName !== 'INPUT'){
-      e.stopPropagation();
+      els.ocrStatus.textContent = 'Share not supported';
     }
   });
   
-  // Corner adjustment buttons
-  if (els.btnAdjust) {
-    els.btnAdjust.addEventListener('click', enterEditMode);
-    console.log('✅ Edit button event listener attached');
-  }
-  if (els.btnApply) {
-    els.btnApply.addEventListener('click', ()=>{
-      console.log('✅ Apply button clicked');
-      exitEditMode(true);
-    });
-    console.log('✅ Apply button event listener attached');
-  }
-  if (els.btnCancel) {
-    els.btnCancel.addEventListener('click', ()=>{
-      console.log('✅ Cancel button clicked');
-      exitEditMode(false);
-    });
-    console.log('✅ Cancel button event listener attached');
-  }
-
-  // Touch/mouse events for corner dragging
-  // Use pointer events (modern, unified API)
-  els.overlay.addEventListener('pointerdown', handlePointerStart);
-  els.overlay.addEventListener('pointermove', handlePointerMove);
-  els.overlay.addEventListener('pointerup', handlePointerEnd);
-  els.overlay.addEventListener('pointercancel', handlePointerEnd);
+  // Settings modal
+  els.btnCloseSettings?.addEventListener('click', ()=>{
+    els.settingsModal.hidden = true;
+  });
   
-  // Fallback to touch events for older browsers
-  els.overlay.addEventListener('touchstart', handlePointerStart, { passive: false });
-  els.overlay.addEventListener('touchmove', handlePointerMove, { passive: false });
-  els.overlay.addEventListener('touchend', handlePointerEnd, { passive: false });
-  els.overlay.addEventListener('touchcancel', handlePointerEnd, { passive: false });
-
-  // Keep overlay aligned on resize/orientation change with debouncing
+  els.optAuto?.addEventListener('change', (e)=>{
+    autoMode = e.target.checked;
+    els.status.textContent = autoMode ? 'Auto-capture: On' : 'Auto-capture: Off';
+  });
+  
+  els.optFocus?.addEventListener('change', (e)=>{
+    applyFocusMode(e.target.checked ? 'continuous' : 'manual');
+    els.status.textContent = e.target.checked ? 'Focus: Auto' : 'Focus: Manual';
+  });
+  
+  // Close settings when clicking outside
+  els.settingsModal?.addEventListener('click', (e)=>{
+    if (e.target === els.settingsModal) {
+      els.settingsModal.hidden = true;
+    }
+  });
+  
+  // Overlay dimensions update
   window.addEventListener('resize', ()=>{
-    clearTimeout(resizeDebounceTimer);
-    resizeDebounceTimer = setTimeout(() => {
-      updateOverlayDimensions();
-      
-      // If in edit mode, recalculate edit quad positions and visible bounds
-      if (editMode && editQuad && originalQuad) {
-        // Recalculate visible video bounds after resize
-        visibleVideoBounds = getVisibleVideoRect(els.cam, els.overlay);
-        
-        // Recalculate quad positions with new dimensions
-        editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
-        
-        // Re-clamp corners to new visible bounds
-        if (visibleVideoBounds) {
-          const margin = 10;
-          editQuad = editQuad.map(p => ({
-            x: Math.max(visibleVideoBounds.offsetX + margin, 
-                        Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x)),
-            y: Math.max(visibleVideoBounds.offsetY + margin, 
-                        Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y))
-          }));
-        }
-        
-        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
-      } else {
-        const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
-        if (q) {
-          const overlayQ = videoToOverlayPoints(q, els.cam, els.overlay);
-          drawOverlay(els.overlay, overlayQ, stableCount, false, -1, null, -1);
-        }
-      }
-    }, 150); // Debounce by 150ms
-  });
-  
-  // Handle orientation change separately for iOS
-  window.addEventListener('orientationchange', () => {
-    setTimeout(() => {
-      updateOverlayDimensions();
-      if (editMode && editQuad && originalQuad) {
-        // Recalculate visible video bounds after orientation change
-        visibleVideoBounds = getVisibleVideoRect(els.cam, els.overlay);
-        
-        // Recalculate quad positions
-        editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
-        
-        // Re-clamp corners to new visible bounds
-        if (visibleVideoBounds) {
-          const margin = 10;
-          editQuad = editQuad.map(p => ({
-            x: Math.max(visibleVideoBounds.offsetX + margin, 
-                        Math.min(visibleVideoBounds.offsetX + visibleVideoBounds.width - margin, p.x)),
-            y: Math.max(visibleVideoBounds.offsetY + margin, 
-                        Math.min(visibleVideoBounds.offsetY + visibleVideoBounds.height - margin, p.y))
-          }));
-        }
-        
-        drawOverlay(els.overlay, editQuad, 0, true, activeCorner, visibleVideoBounds, activeEdge);
-      }
-    }, 300); // iOS needs a bit more delay
+    updateOverlayDimensions(els.overlay);
+    if (editMode && els.editOverlay) {
+      updateOverlayDimensions(els.editOverlay);
+    }
   });
 }
 
 function boot(){
-  // Show loader state
   setLibStatus('Loading OpenCV…');
   
-  // Ensure preview sheet is hidden on initialization
-  if(els.sheet) els.sheet.hidden = true;
-  if(els.backdrop) els.backdrop.hidden = true;
-  
-  // Ensure dropdown menus are hidden on initialization
+  // Hide all modals and ensure only capture screen is visible
+  if(els.settingsModal) els.settingsModal.hidden = true;
   if(els.filterMenu) els.filterMenu.hidden = true;
-  if(els.optionsMenu) els.optionsMenu.hidden = true;
 
-  // Poll for OpenCV readiness
   const cvReady = new Promise(res=>{
     if(window.cv && cv.getBuildInformation) return res();
     const t = setInterval(()=>{
@@ -1310,7 +950,6 @@ function boot(){
     }, 50);
   });
 
-  // Start camera - on iOS, this might need user interaction
   let cameraInitialized = false;
   const camReady = initCamera()
     .then(()=> { 
@@ -1320,7 +959,6 @@ function boot(){
     .catch((err)=> { 
       console.error('Camera initialization failed:', err);
       setLibStatus('Camera access failed');
-      // On iOS, if camera fails initially, provide a retry mechanism
       if(isIOS && !cameraInitialized) {
         els.status.textContent = 'Tap Capture to enable camera';
       }
@@ -1329,18 +967,13 @@ function boot(){
   Promise.all([cvReady, camReady]).then(async ()=>{
     setLibStatus('Initializing…');
     
-    // Initialize overlay dimensions
-    updateOverlayDimensions();
-    
-    // Ensure overlay is non-interactive initially
-    els.overlay.style.pointerEvents = 'none';
+    updateOverlayDimensions(els.overlay);
+    updateOverlayDimensions(els.editOverlay);
 
-    // Only start detector if camera initialized successfully
     if(cameraInitialized) {
       detectorRunning = true;
       requestAnimationFrame(loop);
     } else if(isIOS) {
-      // On iOS, set up a one-time click handler to retry camera init
       const retryCameraInit = async () => {
         try {
           await initCamera();
@@ -1348,19 +981,16 @@ function boot(){
           detectorRunning = true;
           requestAnimationFrame(loop);
           els.status.textContent = 'Camera ready';
-          // Remove the retry handler
           els.btnCapture.removeEventListener('click', retryCameraInit);
         } catch(err) {
           console.error('Camera retry failed:', err);
           els.status.textContent = 'Camera access denied';
         }
       };
-      // Add retry handler to capture button (will be removed after first successful init)
       els.btnCapture.addEventListener('click', retryCameraInit, { once: false });
     }
 
     try{
-      // Warm up OCR silently
       tWorker = await Tesseract.createWorker('eng', 1);
       await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' });
       if(cameraInitialized) {
@@ -1368,11 +998,10 @@ function boot(){
       }
     }catch{/* ignore */}
 
-    // All set — hide the loader
     hideLib();
   });
 
-  setFilter('gray'); // Default to grayscale
+  setFilter('gray');
   wire();
 }
 
