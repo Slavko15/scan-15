@@ -133,9 +133,132 @@ function quadFromMask(maskMat){
   approx.delete(); cs.delete(); h.delete(); return quad;
 }
 
+/* -------------------- Helper to extract corner points from contour -------------------- */
+function getCornerPointsFromContour(contour) {
+  // Get minimum area rectangle to find center
+  const rect = cv.minAreaRect(contour);
+  const center = rect.center;
+  
+  let topLeftPoint = null, topLeftDistance = 0;
+  let topRightPoint = null, topRightDistance = 0;
+  let bottomLeftPoint = null, bottomLeftDistance = 0;
+  let bottomRightPoint = null, bottomRightDistance = 0;
+  
+  // Iterate through contour points and categorize by quadrant
+  for (let i = 0; i < contour.data32S.length; i += 2) {
+    const point = { x: contour.data32S[i], y: contour.data32S[i + 1] };
+    const distance = Math.hypot(point.x - center.x, point.y - center.y);
+    
+    if (point.x < center.x && point.y < center.y) {
+      // Top-left quadrant
+      if (distance > topLeftDistance) {
+        topLeftPoint = point;
+        topLeftDistance = distance;
+      }
+    } else if (point.x > center.x && point.y < center.y) {
+      // Top-right quadrant
+      if (distance > topRightDistance) {
+        topRightPoint = point;
+        topRightDistance = distance;
+      }
+    } else if (point.x < center.x && point.y > center.y) {
+      // Bottom-left quadrant
+      if (distance > bottomLeftDistance) {
+        bottomLeftPoint = point;
+        bottomLeftDistance = distance;
+      }
+    } else if (point.x > center.x && point.y > center.y) {
+      // Bottom-right quadrant
+      if (distance > bottomRightDistance) {
+        bottomRightPoint = point;
+        bottomRightDistance = distance;
+      }
+    }
+  }
+  
+  // Return points in order: TL, TR, BR, BL
+  return [topLeftPoint, topRightPoint, bottomRightPoint, bottomLeftPoint];
+}
+
+/* -------------------- Improved detection with simpler approach -------------------- */
+function detectSimple(srcRGBA) {
+  let gray, blur, thresh, contours, hierarchy;
+  
+  try {
+    // Convert to grayscale
+    gray = new cv.Mat();
+    cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
+    
+    // Apply Gaussian blur
+    blur = new cv.Mat();
+    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
+    
+    // Apply Otsu thresholding
+    thresh = new cv.Mat();
+    cv.threshold(blur, thresh, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+    
+    // Find contours
+    contours = new cv.MatVector();
+    hierarchy = new cv.Mat();
+    cv.findContours(thresh, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
+    
+    // Find the largest contour (must be at least 5% of image area to be valid)
+    const minArea = srcRGBA.rows * srcRGBA.cols * 0.05;
+    let maxArea = 0;
+    let maxContourIndex = -1;
+    for (let i = 0; i < contours.size(); i++) {
+      const contourArea = cv.contourArea(contours.get(i));
+      if (contourArea > maxArea && contourArea > minArea) {
+        maxArea = contourArea;
+        maxContourIndex = i;
+      }
+    }
+    
+    let points = null;
+    if (maxContourIndex >= 0) {
+      const maxContour = contours.get(maxContourIndex);
+      points = getCornerPointsFromContour(maxContour);
+    }
+    
+    return points;
+  } catch (e) {
+    console.warn('Simple detection failed:', e);
+    return null;
+  } finally {
+    // Clean up resources
+    if (gray) gray.delete();
+    if (blur) blur.delete();
+    if (thresh) thresh.delete();
+    if (contours) contours.delete();
+    if (hierarchy) hierarchy.delete();
+  }
+}
+
 /* -------------------- PUBLIC: find quad (SYNC) -------------------- */
+/**
+ * Detects document boundaries in an image using multiple detection strategies.
+ * 
+ * Strategy:
+ * 1. PRIMARY: Simple Gaussian blur + Otsu threshold (most reliable for clear documents)
+ * 2. ROUTE A: CLAHE + Canny edge detection (good for low contrast)
+ * 3. ROUTE B: Polarity-based detection (handles white-on-dark and dark-on-white)
+ * 4. ROUTE C: Scharr gradients (backup for faint borders)
+ * 5. FALLBACK: Illumination-corrected Otsu
+ * 6. LAST RESORT: Centered default box
+ * 
+ * Returns quad in [TL, TR, BR, BL] order
+ */
 export function findDocumentQuad(srcRGBA) {
   const candidates = [];
+  
+  // --- PRIMARY ROUTE: Simple detection (most reliable) ---
+  // Based on reference implementation: simpler is often better
+  try {
+    const simpleQuad = detectSimple(srcRGBA);
+    if (simpleQuad && simpleQuad.every(p => p !== null)) {
+      candidates.push({ area: polyArea(simpleQuad), pts: simpleQuad, src: "simple" });
+    }
+  } catch (e) { /* ignore */ }
 
   // --- ROUTE A: Canny + hulls (baseline edges) ---
   try {
