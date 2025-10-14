@@ -33,35 +33,13 @@ export function capCornerStep(prev, next, maxStep){
 
 // ---- Coordinate mapping ----
 export function videoToOverlayPoints(points, videoEl, overlayEl){
-  // Intrinsic video dimensions
   const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-  if (!vw || !vh) return points;
-
-  // The overlay canvas has CSS size equal to its client rect
   const ow = overlayEl.clientWidth, oh = overlayEl.clientHeight;
-
-  // Compute how <video> is actually painted with object-fit: contain
   const va = vw / vh, oa = ow / oh;
-  let drawW, drawH, offX, offY;
-  if (va > oa){
-    // limited by width
-    drawW = ow;
-    drawH = ow / va;
-    offX = 0;
-    offY = (oh - drawH) / 2;
-  } else {
-    // limited by height
-    drawH = oh;
-    drawW = oh * va;
-    offY = 0;
-    offX = (ow - drawW) / 2;
-  }
-
-  // Scale from *video pixel space* to drawn rect inside overlay
-  const sx = drawW / vw;
-  const sy = drawH / vh;
-
-  return points.map(p => ({ x: p.x * sx + offX, y: p.y * sy + offY }));
+  let sx, sy, dx, dy;
+  if (va > oa){ sx = ow / vw; sy = sx; dx = 0; dy = (oh - vh * sy) / 2; }
+  else        { sy = oh / vh; sx = sy; dy = 0; dx = (ow - vw * sx) / 2; }
+  return points.map(p => ({ x: p.x * sx + dx, y: p.y * sy + dy }));
 }
 
 // ---- Overlay drawing ----
