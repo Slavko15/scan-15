@@ -48,14 +48,6 @@ body{
   /* Ensure proper rendering on iOS */
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
-  transition: width 300ms ease;
-}
-
-/* Adjust camera view width when sheet is visible in split mode */
-@media (min-width: 769px) {
-  .cam-wrap{
-    width: 50%;
-  }
 }
 
 #cam{
@@ -119,25 +111,14 @@ body{
 /* Full screen preview - Made more visible */
 .sheet{
   position: fixed; 
-  right: 0;
-  top: 0;
-  width: 50%; /* Take up half the screen */
-  height: 100vh;
-  height: 100dvh;
+  inset: 0;
   z-index: 15;
-  background: rgba(0, 0, 0, 0.95); /* Semi-transparent to show it's an overlay */
+  background: rgba(0, 0, 0, 0.95);
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 300ms ease;
-  pointer-events: auto; /* Ensure interactions work */
-  border-left: 2px solid rgba(72,255,140,0.3);
-}
-
-/* Full screen mode when capturing */
-.sheet.fullscreen{
-  width: 100%;
-  left: 0;
+  transition: opacity 300ms ease, visibility 300ms ease;
+  pointer-events: auto;
 }
 .sheet-grabber{
   display: none; /* No longer needed for full screen */
@@ -318,19 +299,6 @@ textarea#ocrText:placeholder-shown:not(:focus){
 }
 
 /* Mobile tweaks */
-@media (max-width: 768px){
-  /* On mobile, sheet takes full screen for better usability */
-  .sheet{
-    width: 100%;
-    left: 0;
-    border-left: none;
-  }
-  
-  /* Reset camera to full width on mobile */
-  .cam-wrap{
-    width: 100% !important;
-  }
-}
 
 @media (max-width: 480px){
   .controls{ gap:6px; }
