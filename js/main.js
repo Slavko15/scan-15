@@ -6,6 +6,8 @@ import {
   bboxFromQuad,
   iouBox,
   capCornerStep,
+  findNearestCorner,
+  getVisibleVideoRect,
 } from './utils.js';
 
 import {
@@ -33,6 +35,7 @@ const els = {
   btnSave: document.getElementById('btnSave'),
   btnAdjust: document.getElementById('btnAdjust'),
   btnApply: document.getElementById('btnApply'),
+  btnCancel: document.getElementById('btnCancel'),
 
   flash: document.getElementById('flash'),
   backdrop: document.getElementById('backdrop'),
@@ -72,6 +75,16 @@ let MAX_STEP_PX = 8; // set to 6 if you still see jitter
 // detection canvas (reused)
 const detCanvas = document.createElement('canvas');
 const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+
+// Manual corner adjustment state
+let editMode = false;
+let editQuad = null; // Quad in overlay coordinates for editing
+let originalQuad = null; // Quad in video coordinates before editing
+let activeCorner = -1;
+let isDragging = false;
+let resizeDebounceTimer = null;
+let lastVideoWidth = 0;
+let lastVideoHeight = 0;
 
 // filter UI
 let filterMode = 'original';
@@ -127,6 +140,20 @@ function loop(){
   if(els.cam.readyState < 2){ requestAnimationFrame(loop); return; }
 
   const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
+  
+  // Check if video dimensions are valid before proceeding
+  if (vw === 0 || vh === 0) {
+    requestAnimationFrame(loop);
+    return;
+  }
+  
+  // Track video dimension changes to recalculate overlay
+  if (vw !== lastVideoWidth || vh !== lastVideoHeight) {
+    lastVideoWidth = vw;
+    lastVideoHeight = vh;
+    updateOverlayDimensions();
+  }
+  
   const maxDim = 1440; // a bit larger to help pale edges
   const scale = Math.min(1, maxDim/Math.max(vw,vh));
   const dw = Math.round(vw*scale), dh = Math.round(vh*scale);
@@ -165,7 +192,10 @@ if (window.__debugMasks){
       smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })),
       els.cam, els.overlay
     );
-    drawOverlay(els.overlay, overlayQuad, stableCount);
+    // Don't update overlay if in edit mode
+    if (!editMode) {
+      drawOverlay(els.overlay, overlayQuad, stableCount, false, -1);
+    }
 
     const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
     lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
@@ -184,7 +214,9 @@ if (window.__debugMasks){
       stableCount = 0;
     }
   } else {
-    drawOverlay(els.overlay, null, 0);
+    if (!editMode) {
+      drawOverlay(els.overlay, null, 0, false, -1);
+    }
     stableCount = 0; lastQuad = null; smoothQuad = null; lockActive = false; lockFrames = 0;
     if(els.callout) els.callout.hidden = true;
   }
@@ -195,6 +227,9 @@ if (window.__debugMasks){
 
 // ------------ Capture / filters / OCR ------------
 async function captureWithQuad(quad){
+  // Store original quad for potential editing
+  originalQuad = quad ? quad.map(p => ({x: p.x, y: p.y})) : null;
+  
   if(els.flash){
     els.flash.classList.add('show'); els.flash.hidden = false;
     setTimeout(()=>{ els.flash.classList.remove('show'); els.flash.hidden = true; }, 150);
@@ -249,6 +284,11 @@ async function captureWithQuad(quad){
   renderPreview();
   els.sheet.hidden = false;
   if(els.backdrop) els.backdrop.hidden = false;
+  
+  // Show Adjust button only if we have a quad
+  if (els.btnAdjust) {
+    els.btnAdjust.hidden = !originalQuad;
+  }
 }
 
 function renderPreview(){
@@ -315,6 +355,156 @@ function saveJpg(){
   if(els.backdrop) els.backdrop.hidden = true;
 }
 
+// ------------ Manual Corner Adjustment ------------
+function enterEditMode() {
+  if (!originalQuad) return;
+  
+  editMode = true;
+  detectorRunning = false; // Pause detection while editing
+  
+  // Convert original quad to overlay coordinates for editing
+  editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
+  
+  // Update UI
+  els.overlay.style.pointerEvents = 'auto';
+  els.overlay.classList.add('edit-mode');
+  els.btnAdjust.hidden = true;
+  els.btnApply.hidden = false;
+  els.btnCancel.hidden = false;
+  
+  // Hide sheet temporarily for better visibility
+  if (els.sheet) els.sheet.style.opacity = '0.3';
+  
+  // Redraw overlay in edit mode
+  drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+  
+  els.status.textContent = 'Drag corners to adjust';
+}
+
+function exitEditMode(apply = false) {
+  editMode = false;
+  isDragging = false;
+  activeCorner = -1;
+  
+  // Update UI
+  els.overlay.style.pointerEvents = 'none';
+  els.overlay.classList.remove('edit-mode');
+  els.btnAdjust.hidden = false;
+  els.btnApply.hidden = true;
+  els.btnCancel.hidden = true;
+  
+  // Restore sheet opacity
+  if (els.sheet) els.sheet.style.opacity = '1';
+  
+  if (apply && editQuad) {
+    // Convert edited overlay quad back to video coordinates
+    const visibleRect = getVisibleVideoRect(els.cam, els.overlay);
+    if (visibleRect) {
+      const adjustedQuad = editQuad.map(p => ({
+        x: (p.x - visibleRect.offsetX) / visibleRect.scaleX,
+        y: (p.y - visibleRect.offsetY) / visibleRect.scaleY
+      }));
+      
+      // Re-crop with adjusted quad
+      originalQuad = adjustedQuad;
+      els.status.textContent = 'Re-processing with adjusted corners...';
+      captureWithQuad(adjustedQuad);
+    }
+  } else {
+    els.status.textContent = 'Corner adjustment cancelled';
+  }
+  
+  editQuad = null;
+  detectorRunning = true; // Resume detection
+  requestAnimationFrame(loop);
+}
+
+function updateOverlayDimensions() {
+  // Recalculate overlay canvas dimensions accounting for device pixel ratio
+  const rect = els.overlay.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  
+  els.overlay.width = rect.width * dpr;
+  els.overlay.height = rect.height * dpr;
+  els.overlay.style.width = rect.width + 'px';
+  els.overlay.style.height = rect.height + 'px';
+}
+
+// Handle pointer events for corner dragging
+function handlePointerStart(e) {
+  if (!editMode) return;
+  
+  e.preventDefault();
+  e.stopPropagation();
+  
+  const rect = els.overlay.getBoundingClientRect();
+  const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+  const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
+  
+  // Larger touch target on mobile (50px radius vs 40px for mouse)
+  const threshold = e.touches ? 50 : 40;
+  activeCorner = findNearestCorner(editQuad, x, y, threshold);
+  
+  if (activeCorner >= 0) {
+    isDragging = true;
+    drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+    els.status.textContent = `Adjusting corner ${activeCorner + 1}`;
+  }
+}
+
+function handlePointerMove(e) {
+  if (!editMode) return;
+  
+  // Update cursor if hovering over a corner (mouse only)
+  if (!isDragging && !e.touches) {
+    const rect = els.overlay.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const nearCorner = findNearestCorner(editQuad, x, y, 40);
+    els.overlay.style.cursor = nearCorner >= 0 ? 'grab' : 'default';
+  }
+  
+  if (!isDragging || activeCorner < 0) return;
+  
+  e.preventDefault();
+  e.stopPropagation();
+  
+  const rect = els.overlay.getBoundingClientRect();
+  const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+  const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
+  
+  // Constrain to overlay bounds with a small margin
+  const margin = 5;
+  editQuad[activeCorner] = {
+    x: Math.max(margin, Math.min(rect.width - margin, x)),
+    y: Math.max(margin, Math.min(rect.height - margin, y))
+  };
+  
+  drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+}
+
+function handlePointerEnd(e) {
+  if (!editMode) return;
+  
+  if (isDragging) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  
+  isDragging = false;
+  const wasActive = activeCorner >= 0;
+  activeCorner = -1;
+  
+  if (editQuad) {
+    drawOverlay(els.overlay, editQuad, 0, true, -1);
+    if (wasActive) {
+      els.status.textContent = 'Drag corners to adjust or tap Apply';
+    }
+  }
+  
+  els.overlay.style.cursor = 'default';
+}
+
 // ------------ Wire & Boot ------------
 function wire(){
   els.btnCapture.addEventListener('click', ()=>{
@@ -324,6 +514,7 @@ function wire(){
   els.btnRetake.addEventListener('click', ()=>{
     els.sheet.hidden = true;
     if(els.backdrop) els.backdrop.hidden = true;
+    exitEditMode(false); // Cancel any ongoing edit
   });
   els.btnSave.addEventListener('click', saveJpg);
   els.btnTorch.addEventListener('click', toggleTorch);
@@ -337,11 +528,54 @@ function wire(){
   els.fOriginal?.addEventListener('click', ()=>setFilter('original'));
   els.fGray?.addEventListener('click', ()=>setFilter('gray'));
   els.fBinarize?.addEventListener('click', ()=>setFilter('binary'));
+  
+  // Corner adjustment buttons
+  els.btnAdjust.addEventListener('click', enterEditMode);
+  els.btnApply.addEventListener('click', ()=>exitEditMode(true));
+  els.btnCancel.addEventListener('click', ()=>exitEditMode(false));
 
-  // Keep overlay aligned on resize/orientation change
+  // Touch/mouse events for corner dragging
+  // Use pointer events (modern, unified API)
+  els.overlay.addEventListener('pointerdown', handlePointerStart);
+  els.overlay.addEventListener('pointermove', handlePointerMove);
+  els.overlay.addEventListener('pointerup', handlePointerEnd);
+  els.overlay.addEventListener('pointercancel', handlePointerEnd);
+  
+  // Fallback to touch events for older browsers
+  els.overlay.addEventListener('touchstart', handlePointerStart, { passive: false });
+  els.overlay.addEventListener('touchmove', handlePointerMove, { passive: false });
+  els.overlay.addEventListener('touchend', handlePointerEnd, { passive: false });
+  els.overlay.addEventListener('touchcancel', handlePointerEnd, { passive: false });
+
+  // Keep overlay aligned on resize/orientation change with debouncing
   window.addEventListener('resize', ()=>{
-    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
-    drawOverlay(els.overlay, q ? videoToOverlayPoints(q, els.cam, els.overlay) : null, stableCount);
+    clearTimeout(resizeDebounceTimer);
+    resizeDebounceTimer = setTimeout(() => {
+      updateOverlayDimensions();
+      
+      // If in edit mode, recalculate edit quad positions
+      if (editMode && editQuad && originalQuad) {
+        editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
+        drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+      } else {
+        const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
+        if (q) {
+          const overlayQ = videoToOverlayPoints(q, els.cam, els.overlay);
+          drawOverlay(els.overlay, overlayQ, stableCount, false, -1);
+        }
+      }
+    }, 150); // Debounce by 150ms
+  });
+  
+  // Handle orientation change separately for iOS
+  window.addEventListener('orientationchange', () => {
+    setTimeout(() => {
+      updateOverlayDimensions();
+      if (editMode && editQuad && originalQuad) {
+        editQuad = videoToOverlayPoints(originalQuad, els.cam, els.overlay);
+        drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
+      }
+    }, 300); // iOS needs a bit more delay
   });
 }
 
@@ -366,6 +600,9 @@ function boot(){
 
   Promise.all([cvReady, camReady]).then(async ()=>{
     setLibStatus('Initializing…');
+    
+    // Initialize overlay dimensions
+    updateOverlayDimensions();
 
     detectorRunning = true;
     requestAnimationFrame(loop);
