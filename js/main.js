@@ -51,6 +51,8 @@ const els = {
   optHiRes: document.getElementById('optHiRes'),
   optSR: document.getElementById('optSR'),
 
+  btnFilter: document.getElementById('btnFilter'),
+  filterMenu: document.getElementById('filterMenu'),
   btnOptions: document.getElementById('btnOptions'),
   optionsMenu: document.getElementById('optionsMenu'),
 
@@ -92,11 +94,22 @@ let lastVideoWidth = 0;
 let lastVideoHeight = 0;
 
 // filter UI
-let filterMode = 'original';
+let filterMode = 'gray'; // Default to grayscale
 function setFilter(mode){
   filterMode = mode;
-  [els.fOriginal, els.fGray, els.fBinarize].forEach(b=>b&&b.classList.remove('primary'));
-  ({ original:els.fOriginal, gray:els.fGray, binary:els.fBinarize }[mode])?.classList.add('primary');
+  
+  // Update dropdown items
+  [els.fOriginal, els.fGray, els.fBinarize].forEach(b=>b&&b.classList.remove('active'));
+  const activeBtn = { original:els.fOriginal, gray:els.fGray, binary:els.fBinarize }[mode];
+  activeBtn?.classList.add('active');
+  
+  // Update button text
+  const filterNames = { original: 'Original', gray: 'Grayscale', binary: 'Binarize' };
+  if(els.btnFilter){
+    const arrow = els.filterMenu?.hidden !== false ? '▾' : '▴';
+    els.btnFilter.textContent = `Filter: ${filterNames[mode]} ${arrow}`;
+  }
+  
   renderPreview();
 }
 
@@ -647,9 +660,31 @@ function wire(){
   });
   els.btnOcr.addEventListener('click', runOcr);
 
-  els.fOriginal?.addEventListener('click', ()=>setFilter('original'));
-  els.fGray?.addEventListener('click', ()=>setFilter('gray'));
-  els.fBinarize?.addEventListener('click', ()=>setFilter('binary'));
+  // Filter dropdown toggle
+  els.btnFilter?.addEventListener('click', (e)=>{
+    e.stopPropagation();
+    const isHidden = els.filterMenu.hidden;
+    els.filterMenu.hidden = !isHidden;
+    // Update arrow in button text
+    const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
+    els.btnFilter.textContent = `Filter: ${currentFilter} ${isHidden ? '▴' : '▾'}`;
+  });
+
+  // Filter selection
+  els.fOriginal?.addEventListener('click', ()=>{ setFilter('original'); els.filterMenu.hidden = true; });
+  els.fGray?.addEventListener('click', ()=>{ setFilter('gray'); els.filterMenu.hidden = true; });
+  els.fBinarize?.addEventListener('click', ()=>{ setFilter('binary'); els.filterMenu.hidden = true; });
+
+  // Close filter dropdown when clicking outside
+  document.addEventListener('click', (e)=>{
+    if(els.filterMenu && !els.filterMenu.hidden && 
+       !els.filterMenu.contains(e.target) && 
+       e.target !== els.btnFilter){
+      els.filterMenu.hidden = true;
+      const currentFilter = filterMode === 'original' ? 'Original' : filterMode === 'gray' ? 'Grayscale' : 'Binarize';
+      els.btnFilter.textContent = `Filter: ${currentFilter} ▾`;
+    }
+  });
 
   // Options dropdown toggle
   els.btnOptions?.addEventListener('click', (e)=>{
@@ -772,7 +807,7 @@ function boot(){
     hideLib();
   });
 
-  setFilter('original');
+  setFilter('gray'); // Default to grayscale
   wire();
 }
 
