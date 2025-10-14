@@ -78,6 +78,18 @@ body{
   backdrop-filter: blur(6px);
 }
 
+/* Focus mode indicator styling */
+.callout.focusing{
+  background: #0a4d2fcc;
+  border-color: #48ff8c;
+  animation: focusPulse 2s ease-in-out infinite;
+}
+
+@keyframes focusPulse{
+  0%, 100% { opacity: 1; transform: translateX(-50%) scale(1); }
+  50% { opacity: 0.9; transform: translateX(-50%) scale(1.02); }
+}
+
 .flash{
   position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none;
   transition: opacity 150ms ease;

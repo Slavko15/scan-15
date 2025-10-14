@@ -27,6 +27,7 @@ const els = {
   btnCapture: document.getElementById('btnCapture'),
   btnTorch: document.getElementById('btnTorch'),
   btnAuto: document.getElementById('btnAuto'),
+  btnFocus: document.getElementById('btnFocus'),
   btnOcr: document.getElementById('btnOcr'),
 
   sheet: document.getElementById('sheet'),
@@ -65,6 +66,7 @@ function hideLib(){ if(elsLib?.loader) elsLib.loader.style.display = 'none'; }
 // ------- State -------
 let stream = null, track = null, detectorRunning = false;
 let lastQuad = null, smoothQuad = null, stableCount = 0, autoMode = false;
+let focusMode = 'continuous'; // 'continuous' or 'manual'
 let detScale = { sx: 1, sy: 1 }, croppedCanvas = null;
 
 const SMOOTH_ALPHA = 0.18;
@@ -106,7 +108,16 @@ async function initCamera(){
 
   const tryStream = async (c)=>{ try{ return await navigator.mediaDevices.getUserMedia(c); }catch{ return null; } };
 
-  let s = await tryStream({ video:{ facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080} }, audio:false });
+  // Enhanced constraints with autofocus for document scanning
+  const videoConstraints = {
+    facingMode: { ideal: 'environment' },
+    width: { ideal: 1920 },
+    height: { ideal: 1080 },
+    focusMode: { ideal: 'continuous' },
+    focusDistance: { ideal: 0.5 } // Mid-range focus for documents
+  };
+
+  let s = await tryStream({ video: videoConstraints, audio: false });
   if(!s){
     const probe = await tryStream({ video:true, audio:false });
     if(probe){
@@ -131,6 +142,10 @@ async function initCamera(){
 
   stream = s;
   track = s.getVideoTracks()[0];
+  
+  // Apply initial focus settings for document scanning
+  await applyFocusMode('continuous');
+  
   els.status.textContent = 'Camera ready';
 }
 
@@ -205,7 +220,17 @@ if (window.__debugMasks){
 
     if(els.callout && els.calloutText){
       els.callout.hidden = false;
-      els.calloutText.textContent = cand.ok ? 'Hold steady…' : cand.reason;
+      let message = cand.ok ? 'Hold steady…' : cand.reason;
+      
+      // Add focus indicator when in continuous mode
+      if(focusMode === 'continuous' && cand.ok){
+        message = '🎯 Focusing… ' + message;
+        els.callout.classList.add('focusing');
+      } else {
+        els.callout.classList.remove('focusing');
+      }
+      
+      els.calloutText.textContent = message;
     }
 
     if(autoMode && cand.ok && lockActive && stableCount>15){
@@ -361,6 +386,58 @@ async function runOcr(){
   }catch{
     els.status.textContent = 'OCR error';
   }
+}
+
+// Focus mode control for document scanning
+async function applyFocusMode(mode){
+  try{
+    if(!track) return;
+    const caps = track.getCapabilities?.();
+    
+    // Check if focus modes are supported
+    if(!caps?.focusMode && !caps?.focusDistance){
+      console.log('Focus control not supported on this device');
+      return;
+    }
+    
+    const constraints = { advanced: [] };
+    
+    if(mode === 'continuous'){
+      // Continuous autofocus for document scanning
+      if(caps?.focusMode && caps.focusMode.includes('continuous')){
+        constraints.advanced.push({ focusMode: 'continuous' });
+      }
+      if(caps?.focusDistance){
+        // Set mid-range focus distance ideal for documents (30-50cm)
+        constraints.advanced.push({ focusDistance: 0.5 });
+      }
+    } else if(mode === 'manual'){
+      // Manual focus mode
+      if(caps?.focusMode && caps.focusMode.includes('manual')){
+        constraints.advanced.push({ focusMode: 'manual' });
+      }
+    }
+    
+    if(constraints.advanced.length > 0){
+      await track.applyConstraints(constraints);
+      focusMode = mode;
+    }
+  }catch(e){
+    console.warn('Focus mode update failed:', e);
+  }
+}
+
+async function toggleFocusMode(){
+  const newMode = focusMode === 'continuous' ? 'manual' : 'continuous';
+  await applyFocusMode(newMode);
+  
+  // Update button state
+  if(els.btnFocus){
+    els.btnFocus.classList.toggle('primary', focusMode === 'continuous');
+  }
+  
+  const modeText = focusMode === 'continuous' ? 'Auto-focus' : 'Manual';
+  els.status.textContent = `Focus: ${modeText}`;
 }
 
 // Torch + Save
@@ -554,6 +631,7 @@ function wire(){
   });
   els.btnSave.addEventListener('click', saveJpg);
   els.btnTorch.addEventListener('click', toggleTorch);
+  els.btnFocus?.addEventListener('click', toggleFocusMode);
   els.btnAuto.addEventListener('click', ()=>{
     autoMode = !autoMode;
     els.btnAuto.classList.toggle('primary', autoMode);
