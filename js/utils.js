@@ -32,22 +32,123 @@ export function capCornerStep(prev, next, maxStep){
 }
 
 // ---- Coordinate mapping ----
+/**
+ * Convert points from video coordinate space to overlay canvas coordinate space.
+ * 
+ * This function handles the complex transformation needed when video is displayed
+ * with object-fit: contain, which may add letterboxing (black bars).
+ * 
+ * Coordinate spaces:
+ * - Video space: Native camera resolution (e.g., 1920x1080)
+ * - Overlay space: CSS pixels of the overlay canvas (e.g., 375x667 on mobile)
+ * 
+ * The transformation accounts for:
+ * 1. Aspect ratio differences between video and container
+ * 2. Letterboxing offsets (black bars on sides or top/bottom)
+ * 3. Device pixel ratio for high-DPI displays
+ * 
+ * @param {Array<{x, y}>} points - Points in video coordinate space
+ * @param {HTMLVideoElement} videoEl - Video element
+ * @param {HTMLCanvasElement} overlayEl - Overlay canvas element
+ * @returns {Array<{x, y}>} Points in overlay coordinate space
+ */
 export function videoToOverlayPoints(points, videoEl, overlayEl){
-  const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-  const ow = overlayEl.clientWidth, oh = overlayEl.clientHeight;
-  const va = vw / vh, oa = ow / oh;
-  let sx, sy, dx, dy;
-  if (va > oa){ sx = ow / vw; sy = sx; dx = 0; dy = (oh - vh * sy) / 2; }
-  else        { sy = oh / vh; sx = sy; dy = 0; dx = (ow - vw * sx) / 2; }
-  return points.map(p => ({ x: p.x * sx + dx, y: p.y * sy + dy }));
+  // Ensure video dimensions are ready, use fallback if not
+  const vw = videoEl.videoWidth || 1920;
+  const vh = videoEl.videoHeight || 1080;
+  
+  // Handle zero dimensions gracefully
+  if (vw === 0 || vh === 0) {
+    console.warn('Video dimensions not ready yet');
+    return points; // Return original points as fallback
+  }
+  
+  // Get actual display dimensions of overlay (handles device pixel ratio)
+  const rect = overlayEl.getBoundingClientRect();
+  const ow = rect.width;
+  const oh = rect.height;
+  
+  // Calculate aspect ratios
+  const videoAspect = vw / vh;
+  const overlayAspect = ow / oh;
+  
+  // Calculate the visible video rectangle within the overlay
+  // This accounts for letterboxing (black bars) when video is object-fit: contain
+  let visibleWidth, visibleHeight, offsetX, offsetY;
+  
+  if (videoAspect > overlayAspect) {
+    // Video is wider than overlay - letterboxing on top/bottom
+    visibleWidth = ow;
+    visibleHeight = ow / videoAspect;
+    offsetX = 0;
+    offsetY = (oh - visibleHeight) / 2;
+  } else {
+    // Video is taller than overlay - letterboxing on left/right
+    visibleHeight = oh;
+    visibleWidth = oh * videoAspect;
+    offsetY = 0;
+    offsetX = (ow - visibleWidth) / 2;
+  }
+  
+  // Calculate scale from video coordinates to overlay coordinates
+  const scaleX = visibleWidth / vw;
+  const scaleY = visibleHeight / vh;
+  
+  // Transform points from video space to overlay space
+  // Formula: overlayPoint = videoPoint * scale + offset
+  return points.map(p => ({
+    x: p.x * scaleX + offsetX,
+    y: p.y * scaleY + offsetY
+  }));
+}
+
+// Calculate visible video rect for other purposes
+export function getVisibleVideoRect(videoEl, containerEl) {
+  const vw = videoEl.videoWidth || 1920;
+  const vh = videoEl.videoHeight || 1080;
+  
+  if (vw === 0 || vh === 0) return null;
+  
+  const rect = containerEl.getBoundingClientRect();
+  const cw = rect.width;
+  const ch = rect.height;
+  
+  const videoAspect = vw / vh;
+  const containerAspect = cw / ch;
+  
+  let visibleWidth, visibleHeight, offsetX, offsetY;
+  
+  if (videoAspect > containerAspect) {
+    visibleWidth = cw;
+    visibleHeight = cw / videoAspect;
+    offsetX = 0;
+    offsetY = (ch - visibleHeight) / 2;
+  } else {
+    visibleHeight = ch;
+    visibleWidth = ch * videoAspect;
+    offsetY = 0;
+    offsetX = (cw - visibleWidth) / 2;
+  }
+  
+  return { width: visibleWidth, height: visibleHeight, offsetX, offsetY, scaleX: visibleWidth / vw, scaleY: visibleHeight / vh };
 }
 
 // ---- Overlay drawing ----
-export function drawOverlay(overlayEl, quad, stableCount){
+export function drawOverlay(overlayEl, quad, stableCount, editMode = false, activeCorner = -1){
   const ctx = overlayEl.getContext('2d');
-  const w = overlayEl.width = overlayEl.clientWidth;
-  const h = overlayEl.height = overlayEl.clientHeight;
-  ctx.clearRect(0,0,w,h);
+  // Use device pixel ratio for crisp rendering on high-DPI displays
+  const dpr = window.devicePixelRatio || 1;
+  const rect = overlayEl.getBoundingClientRect();
+  const w = rect.width;
+  const h = rect.height;
+  
+  overlayEl.width = w * dpr;
+  overlayEl.height = h * dpr;
+  overlayEl.style.width = w + 'px';
+  overlayEl.style.height = h + 'px';
+  
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
 
   if (!quad){
     ctx.strokeStyle = 'rgba(255,255,255,.25)';
@@ -56,14 +157,54 @@ export function drawOverlay(overlayEl, quad, stableCount){
     ctx.strokeRect(pad,pad, w - pad*2, h - pad*2);
     return;
   }
+  
   const t = Date.now() / 300, pulse = .6 + .4 * Math.sin(t);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
+  
+  // Draw quad outline
+  ctx.lineWidth = editMode ? 4 : 3;
+  ctx.strokeStyle = editMode ? '#48ff8c' : (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
   ctx.beginPath();
   ctx.moveTo(quad[0].x, quad[0].y);
   for (let i=1;i<4;i++) ctx.lineTo(quad[i].x, quad[i].y);
-  ctx.closePath(); ctx.stroke();
+  ctx.closePath();
+  ctx.stroke();
 
-  ctx.fillStyle = (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
-  quad.forEach(p => { ctx.beginPath(); ctx.arc(p.x,p.y,5,0,Math.PI*2); ctx.fill(); });
+  // Draw corner handles
+  quad.forEach((p, i) => {
+    ctx.beginPath();
+    const isActive = editMode && i === activeCorner;
+    const radius = editMode ? (isActive ? 12 : 10) : 5;
+    
+    if (editMode) {
+      // Draw larger, more visible handles in edit mode
+      ctx.fillStyle = isActive ? '#fff' : '#48ff8c';
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Add border for better visibility
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+}
+
+// Helper to find which corner is being touched/clicked
+export function findNearestCorner(quad, x, y, threshold = 40) {
+  let nearest = -1;
+  let minDist = threshold;
+  
+  quad.forEach((p, i) => {
+    const dist = Math.hypot(p.x - x, p.y - y);
+    if (dist < minDist) {
+      minDist = dist;
+      nearest = i;
+    }
+  });
+  
+  return nearest;
 }
