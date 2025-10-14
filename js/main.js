@@ -1,207 +1,388 @@
-/* main.js — camera, detection loop, and UI bindings for scan-15
-   Integrates detector.js and debug toggles.
-*/
+// main.js (ES module) — Camera + UI + loop + capture + OCR + OpenCV loader
 
-import { findDocumentQuad, isDocCandidate } from './detector.js';
+import {
+  drawOverlay,
+  videoToOverlayPoints,
+  bboxFromQuad,
+  iouBox,
+  capCornerStep,
+} from './utils.js';
 
-// ---- Elements ----
+import {
+  findDocumentQuad,
+  isDocCandidate,
+  enhanceAuto,
+  removeShadow,
+  superRes2x,
+} from './detector.js';
+
+// ------- Elements -------
 const els = {
-  video: document.getElementById('video'),
+  cam: document.getElementById('cam'),
   overlay: document.getElementById('overlay'),
+  status: document.getElementById('status'),
+
   btnCapture: document.getElementById('btnCapture'),
-  result: document.getElementById('result'),
-  dbgMask: document.getElementById('toggleMask'),
-  dbgQuad: document.getElementById('toggleQuad'),
+  btnTorch: document.getElementById('btnTorch'),
+  btnAuto: document.getElementById('btnAuto'),
+  btnOcr: document.getElementById('btnOcr'),
+
+  sheet: document.getElementById('sheet'),
+  preview: document.getElementById('preview'),
+  btnRetake: document.getElementById('btnRetake'),
+  btnSave: document.getElementById('btnSave'),
+  btnAdjust: document.getElementById('btnAdjust'),
+  btnApply: document.getElementById('btnApply'),
+
+  flash: document.getElementById('flash'),
+  backdrop: document.getElementById('backdrop'),
+  callout: document.getElementById('callout'),
+  calloutText: document.getElementById('calloutText'),
+
+  fOriginal: document.getElementById('fOriginal'),
+  fGray: document.getElementById('fGray'),
+  fBinarize: document.getElementById('fBinarize'),
+  optEnhance: document.getElementById('optEnhance'),
+  optShadow: document.getElementById('optShadow'),
+  optHiRes: document.getElementById('optHiRes'),
+  optSR: document.getElementById('optSR'),
+
+  ocrText: document.getElementById('ocrText'),
 };
 
-const ctx = els.overlay.getContext('2d', { willReadFrequently: true });
+// Loader overlay elements
+const elsLib = {
+  loader: document.getElementById('libLoader'),
+  status: document.getElementById('libStatus'),
+  hint:   document.getElementById('libHint'),
+};
+function setLibStatus(msg){ if(elsLib?.status) elsLib.status.textContent = msg; }
+function hideLib(){ if(elsLib?.loader) elsLib.loader.style.display = 'none'; }
 
-// ---- State ----
-let stream = null;
-let running = false;
-let smoothQuad = null;
+// ------- State -------
+let stream = null, track = null, detectorRunning = false;
+let lastQuad = null, smoothQuad = null, stableCount = 0, autoMode = false;
+let detScale = { sx: 1, sy: 1 }, croppedCanvas = null;
 
-// ---- Debug UI helpers ----
-function removeIfExists(id) {
-  const el = document.getElementById(id);
-  if (el) el.remove();
+const SMOOTH_ALPHA = 0.18;
+let lockActive = false, lockFrames = 0;
+const LOCK_HYST = 18;
+let MAX_STEP_PX = 8; // set to 6 if you still see jitter
+
+// detection canvas (reused)
+const detCanvas = document.createElement('canvas');
+const detCtx = detCanvas.getContext('2d', { willReadFrequently: true });
+
+// filter UI
+let filterMode = 'original';
+function setFilter(mode){
+  filterMode = mode;
+  [els.fOriginal, els.fGray, els.fBinarize].forEach(b=>b&&b.classList.remove('primary'));
+  ({ original:els.fOriginal, gray:els.fGray, binary:els.fBinarize }[mode])?.classList.add('primary');
+  renderPreview();
 }
-function setDebugFlag(name, val) {
-  window[name] = !!val;
-  localStorage.setItem(name, window[name] ? '1' : '0');
-  if (!window[name]) {
-    if (name === '__showMask') removeIfExists('maskDebug');
-    if (name === '__showQuad') removeIfExists('quadDebug');
+
+// ------------ Camera ------------
+async function initCamera(){
+  if(!navigator.mediaDevices?.getUserMedia){
+    els.status.textContent = 'Camera API not available';
+    throw new Error('getUserMedia missing');
   }
-}
-function restoreDebugFlags() {
-  const m = localStorage.getItem('__showMask') === '1';
-  const q = localStorage.getItem('__showQuad') === '1';
-  if (els.dbgMask) els.dbgMask.checked = m;
-  if (els.dbgQuad) els.dbgQuad.checked = q;
-  setDebugFlag('__showMask', m);
-  setDebugFlag('__showQuad', q);
-}
-function wireDebugToggles() {
-  if (els.dbgMask)
-    els.dbgMask.addEventListener('change', (e) =>
-      setDebugFlag('__showMask', e.target.checked)
-    );
-  if (els.dbgQuad)
-    els.dbgQuad.addEventListener('change', (e) =>
-      setDebugFlag('__showQuad', e.target.checked)
-    );
-}
+  const insecure = location.protocol!=='https:' && !['localhost','127.0.0.1'].includes(location.hostname);
+  if(insecure) els.status.textContent = 'Use HTTPS or localhost for camera';
 
-// ---- Camera initialization ----
-async function initCamera() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: 'environment',
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-      audio: false,
-    });
-    els.video.srcObject = stream;
-    await els.video.play();
-    console.log('📷 Camera started.');
-  } catch (err) {
-    console.error('Camera error:', err);
-    alert('Unable to access camera. Please allow permissions.');
+  const tryStream = async (c)=>{ try{ return await navigator.mediaDevices.getUserMedia(c); }catch{ return null; } };
+
+  let s = await tryStream({ video:{ facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080} }, audio:false });
+  if(!s){
+    const probe = await tryStream({ video:true, audio:false });
+    if(probe){
+      probe.getVideoTracks().forEach(t=>t.stop());
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const vids = devs.filter(d=>d.kind==='videoinput');
+      const rear = vids.find(d=>/back|rear|environment/i.test(d.label)) || vids[vids.length-1];
+      if(rear) s = await tryStream({ video:{ deviceId:{ exact: rear.deviceId } }, audio:false });
+    }
   }
-}
-
-// ---- Overlay drawing ----
-function drawOverlay(quad) {
-  const w = (els.overlay.width = els.overlay.clientWidth);
-  const h = (els.overlay.height = els.overlay.clientHeight);
-  ctx.clearRect(0, 0, w, h);
-  if (!quad) return;
-  ctx.strokeStyle = '#00e0b8';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(quad[0].x, quad[0].y);
-  for (let i = 1; i < quad.length; i++) ctx.lineTo(quad[i].x, quad[i].y);
-  ctx.closePath();
-  ctx.stroke();
-  for (const p of quad) {
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-    ctx.fillStyle = '#00e0b8';
-    ctx.fill();
-  }
-}
-
-// ---- Perspective crop ----
-function cropByQuad(src, quad) {
-  const [tl, tr, br, bl] = quad;
-  const widthA = Math.hypot(br.x - bl.x, br.y - bl.y);
-  const widthB = Math.hypot(tr.x - tl.x, tr.y - tl.y);
-  const heightA = Math.hypot(tr.x - br.x, tr.y - br.y);
-  const heightB = Math.hypot(tl.x - bl.x, tl.y - bl.y);
-  const maxW = Math.max(widthA, widthB);
-  const maxH = Math.max(heightA, heightB);
-
-  const dst = cv.matFromArray(4, 1, cv.CV_32FC2, [
-    0, 0, maxW - 1, 0, maxW - 1, maxH - 1, 0, maxH - 1,
-  ]);
-  const srcPts = cv.matFromArray(4, 1, cv.CV_32FC2, [
-    tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y,
-  ]);
-  const M = cv.getPerspectiveTransform(srcPts, dst);
-  const result = new cv.Mat();
-  cv.warpPerspective(src, result, M, new cv.Size(maxW, maxH));
-
-  srcPts.delete();
-  dst.delete();
-  M.delete();
-  return result;
-}
-
-// ---- Capture button ----
-async function capture() {
-  const c = document.createElement('canvas');
-  c.width = els.video.videoWidth;
-  c.height = els.video.videoHeight;
-  const ctx2 = c.getContext('2d');
-  ctx2.drawImage(els.video, 0, 0, c.width, c.height);
-
-  const src = cv.imread(c);
-  const quad = findDocumentQuad(src);
-  const cropped = cropByQuad(src, quad);
-
-  cv.imshow(els.result, cropped);
-
-  src.delete();
-  cropped.delete();
-  console.log('✅ Captured & cropped');
-}
-
-// ---- Main detection loop ----
-function loop() {
-  if (!running || !window.__cvReady) {
-    requestAnimationFrame(loop);
-    return;
+  if(!s) s = await tryStream({ video:true, audio:false });
+  if(!s){
+    els.status.textContent = 'Failed to access camera';
+    throw new Error('camera failed');
   }
 
-  const v = els.video;
-  if (v.readyState < 2) {
-    requestAnimationFrame(loop);
-    return;
-  }
+  els.cam.srcObject = s;
+  els.cam.setAttribute('playsinline','');
+  els.cam.setAttribute('autoplay','');
+  els.cam.muted = true;
+  try{ await els.cam.play(); }catch{}
 
-  const tmp = document.createElement('canvas');
-  tmp.width = v.videoWidth;
-  tmp.height = v.videoHeight;
-  const tctx = tmp.getContext('2d', { willReadFrequently: true });
-  tctx.drawImage(v, 0, 0, tmp.width, tmp.height);
+  stream = s;
+  track = s.getVideoTracks()[0];
+  els.status.textContent = 'Camera ready';
+}
 
-  const src = cv.imread(tmp);
+// ------------ Main loop ------------
+function loop(){
+  if(!detectorRunning) return;
+  if(els.cam.readyState < 2){ requestAnimationFrame(loop); return; }
+
+  const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
+  const maxDim = 1440; // a bit larger to help pale edges
+  const scale = Math.min(1, maxDim/Math.max(vw,vh));
+  const dw = Math.round(vw*scale), dh = Math.round(vh*scale);
+  detScale = { sx: vw/dw, sy: vh/dh };
+
+  detCanvas.width = dw; detCanvas.height = dh;
+  detCtx.drawImage(els.cam, 0, 0, dw, dh);
+  const src = cv.imread(detCanvas);
+
+  // DEBUG: show mask on overlay corner (comment out in production)
+if (window.__debugMasks){
+  const { brightMask, darkMask } = DetectorDebug.maskPolarityDebug(src);
+  const dbg = document.getElementById('overlay').getContext('2d');
+  const img = new ImageData(new Uint8ClampedArray(brightMask.data), brightMask.cols, brightMask.rows);
+  // ...draw small thumbnail etc.
+}
+  
   const quad = findDocumentQuad(src);
 
-  // smooth overlay
-  if (quad) {
-    if (!smoothQuad) smoothQuad = quad;
-    else {
-      for (let i = 0; i < 4; i++) {
-        smoothQuad[i].x = 0.6 * smoothQuad[i].x + 0.4 * quad[i].x;
-        smoothQuad[i].y = 0.6 * smoothQuad[i].y + 0.4 * quad[i].y;
+  if(quad){
+    const cand = isDocCandidate(quad, dw, dh);
+
+    if(!smoothQuad) smoothQuad = quad.map(p=>({x:p.x,y:p.y}));
+    else{
+      for(let i=0;i<4;i++){
+        const target = {
+          x: smoothQuad[i].x*(1-SMOOTH_ALPHA) + quad[i].x*SMOOTH_ALPHA,
+          y: smoothQuad[i].y*(1-SMOOTH_ALPHA) + quad[i].y*SMOOTH_ALPHA
+        };
+        smoothQuad[i] = capCornerStep(smoothQuad[i], target, MAX_STEP_PX);
       }
     }
-    drawOverlay(smoothQuad);
+
+    // detection → video → overlay
+    const overlayQuad = videoToOverlayPoints(
+      smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })),
+      els.cam, els.overlay
+    );
+    drawOverlay(els.overlay, overlayQuad, stableCount);
+
+    const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
+    lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
+    lockActive = lockFrames > LOCK_HYST;
+    stableCount = (cand.ok && lockActive) ? Math.min(stableCount+1,60) : 0;
+    lastQuad = quad;
+
+    if(els.callout && els.calloutText){
+      els.callout.hidden = false;
+      els.calloutText.textContent = cand.ok ? 'Hold steady…' : cand.reason;
+    }
+
+    if(autoMode && cand.ok && lockActive && stableCount>15){
+      const scaled = smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy }));
+      captureWithQuad(scaled);
+      stableCount = 0;
+    }
   } else {
-    drawOverlay(null);
+    drawOverlay(els.overlay, null, 0);
+    stableCount = 0; lastQuad = null; smoothQuad = null; lockActive = false; lockFrames = 0;
+    if(els.callout) els.callout.hidden = true;
   }
 
   src.delete();
   requestAnimationFrame(loop);
 }
 
-// ---- Init everything ----
-async function boot() {
-  wireDebugToggles();
-  restoreDebugFlags();
+// ------------ Capture / filters / OCR ------------
+async function captureWithQuad(quad){
+  if(els.flash){
+    els.flash.classList.add('show'); els.flash.hidden = false;
+    setTimeout(()=>{ els.flash.classList.remove('show'); els.flash.hidden = true; }, 150);
+  }
+  if(navigator.vibrate) try{ navigator.vibrate(30); }catch{}
 
-  await initCamera();
+  const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
+  const srcCanvas = document.createElement('canvas'); srcCanvas.width = vw; srcCanvas.height = vh;
+  const sctx = srcCanvas.getContext('2d', { willReadFrequently:true });
+  sctx.drawImage(els.cam, 0, 0, vw, vh);
 
-  // OpenCV readiness check
-  const cvCheck = () => {
-    if (window.cv && window.cv.getBuildInformation) {
-      console.log('✅ OpenCV ready.');
-      window.__cvReady = true;
-      running = true;
-      loop();
-    } else {
-      console.log('⏳ Waiting for OpenCV...');
-      setTimeout(cvCheck, 500);
+  if(!quad){
+    croppedCanvas = srcCanvas;
+  } else {
+    const wTop = Math.hypot(quad[1].x-quad[0].x, quad[1].y-quad[0].y);
+    const wBot = Math.hypot(quad[2].x-quad[3].x, quad[2].y-quad[3].y);
+    const hLeft = Math.hypot(quad[3].x-quad[0].x, quad[3].y-quad[0].y);
+    const hRight= Math.hypot(quad[2].x-quad[1].x, quad[2].y-quad[1].y);
+    const dstW = Math.round(Math.max(wTop, wBot));
+    const dstH = Math.round(Math.max(hLeft, hRight));
+    const dstCanvas = document.createElement('canvas'); dstCanvas.width = dstW; dstCanvas.height = dstH;
+
+    const srcMat = cv.imread(srcCanvas), dstMat = new cv.Mat();
+    const srcPts = cv.matFromArray(4,1,cv.CV_32FC2,[ quad[0].x,quad[0].y, quad[1].x,quad[1].y, quad[2].x,quad[2].y, quad[3].x,quad[3].y ]);
+    const dstPts = cv.matFromArray(4,1,cv.CV_32FC2,[ 0,0, dstW,0, dstW,dstH, 0,dstH ]);
+    const M = cv.getPerspectiveTransform(srcPts, dstPts);
+    cv.warpPerspective(srcMat, dstMat, M, new cv.Size(dstW, dstH));
+    cv.imshow(dstCanvas, dstMat);
+    srcMat.delete(); dstMat.delete(); srcPts.delete(); dstPts.delete(); M.delete();
+    croppedCanvas = dstCanvas;
+  }
+
+  if(els.optHiRes && !els.optHiRes.checked){
+    const maxEdge = 1600;
+    const s = Math.min(1, maxEdge/Math.max(croppedCanvas.width, croppedCanvas.height));
+    if(s < 1){
+      const d = document.createElement('canvas');
+      d.width = Math.round(croppedCanvas.width*s);
+      d.height= Math.round(croppedCanvas.height*s);
+      const c = d.getContext('2d');
+      c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.drawImage(croppedCanvas, 0, 0, d.width, d.height);
+      croppedCanvas = d;
     }
-  };
-  cvCheck();
+  }
+  if(els.optEnhance?.checked){ try{ croppedCanvas = enhanceAuto(croppedCanvas); }catch{} }
+  if(els.optShadow?.checked){  try{ croppedCanvas = removeShadow(croppedCanvas); }catch{} }
+  if(els.optSR?.checked){      try{ croppedCanvas = await superRes2x(croppedCanvas); }catch{} }
 
-  els.btnCapture?.addEventListener('click', capture);
+  els.preview.width = croppedCanvas.width;
+  els.preview.height= croppedCanvas.height;
+  renderPreview();
+  els.sheet.hidden = false;
+  if(els.backdrop) els.backdrop.hidden = false;
 }
 
-// ---- Start ----
+function renderPreview(){
+  if(!croppedCanvas) return;
+  const ctx = els.preview.getContext('2d');
+  ctx.clearRect(0,0,els.preview.width,els.preview.height);
+
+  if(filterMode==='original'){
+    ctx.drawImage(croppedCanvas,0,0,els.preview.width,els.preview.height);
+    return;
+  }
+  const src = cv.imread(croppedCanvas);
+  if(filterMode==='gray'){
+    const g=new cv.Mat(); cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
+    const r=new cv.Mat(); cv.cvtColor(g,r,cv.COLOR_GRAY2RGBA);
+    cv.imshow(els.preview, r);
+    src.delete(); g.delete(); r.delete();
+  } else if(filterMode==='binary'){
+    const g=new cv.Mat(); cv.cvtColor(src,g,cv.COLOR_RGBA2GRAY);
+    const b=new cv.Mat(); cv.adaptiveThreshold(g,b,255,cv.ADAPTIVE_THRESH_GAUSSIAN_C,cv.THRESH_BINARY,21,10);
+    const r=new cv.Mat(); cv.cvtColor(b,r,cv.COLOR_GRAY2RGBA);
+    cv.imshow(els.preview, r);
+    src.delete(); g.delete(); b.delete(); r.delete();
+  }
+}
+
+// OCR
+let tWorker = null;
+async function runOcr(){
+  if(!croppedCanvas) return;
+  try{
+    els.status.textContent = tWorker ? 'OCR recognizing…' : 'OCR loading…';
+    if(!tWorker){
+      tWorker = await Tesseract.createWorker('eng', 1);
+      await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' });
+    }
+    const { data:{ text } } = await tWorker.recognize(croppedCanvas);
+    els.ocrText.value = text.trim();
+    els.status.textContent = 'OCR done';
+  }catch{
+    els.status.textContent = 'OCR error';
+  }
+}
+
+// Torch + Save
+async function toggleTorch(){
+  try{
+    if(!track) return;
+    const caps = track.getCapabilities?.();
+    if(!caps?.torch){ els.status.textContent = 'Torch not supported'; return; }
+    const on = track.getSettings().torch === true;
+    await track.applyConstraints({ advanced:[{ torch: !on }] });
+    els.status.textContent = 'Torch: ' + (!on ? 'On' : 'Off');
+  }catch{
+    els.status.textContent = 'Torch toggle failed';
+  }
+}
+function saveJpg(){
+  if(!croppedCanvas) return;
+  const a = document.createElement('a');
+  a.download = 'scan.jpg';
+  a.href = croppedCanvas.toDataURL('image/jpeg', 0.9);
+  a.click();
+  if(els.backdrop) els.backdrop.hidden = true;
+}
+
+// ------------ Wire & Boot ------------
+function wire(){
+  els.btnCapture.addEventListener('click', ()=>{
+    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : lastQuad;
+    captureWithQuad(q);
+  });
+  els.btnRetake.addEventListener('click', ()=>{
+    els.sheet.hidden = true;
+    if(els.backdrop) els.backdrop.hidden = true;
+  });
+  els.btnSave.addEventListener('click', saveJpg);
+  els.btnTorch.addEventListener('click', toggleTorch);
+  els.btnAuto.addEventListener('click', ()=>{
+    autoMode = !autoMode;
+    els.btnAuto.classList.toggle('primary', autoMode);
+    els.status.textContent = autoMode ? 'Auto-capture: On' : 'Auto-capture: Off';
+  });
+  els.btnOcr.addEventListener('click', runOcr);
+
+  els.fOriginal?.addEventListener('click', ()=>setFilter('original'));
+  els.fGray?.addEventListener('click', ()=>setFilter('gray'));
+  els.fBinarize?.addEventListener('click', ()=>setFilter('binary'));
+
+  // Keep overlay aligned on resize/orientation change
+  window.addEventListener('resize', ()=>{
+    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
+    drawOverlay(els.overlay, q ? videoToOverlayPoints(q, els.cam, els.overlay) : null, stableCount);
+  });
+}
+
+function boot(){
+  // Show loader state
+  setLibStatus('Loading OpenCV…');
+
+  // Poll for OpenCV readiness
+  const cvReady = new Promise(res=>{
+    if(window.cv && cv.getBuildInformation) return res();
+    const t = setInterval(()=>{
+      if(window.cv && cv.getBuildInformation){
+        clearInterval(t); res();
+      }
+    }, 50);
+  });
+
+  // Start camera immediately; update loader status when camera is ready
+  const camReady = initCamera()
+    .then(()=> setLibStatus('Camera ready — finishing OpenCV…'))
+    .catch(()=> setLibStatus('Camera access failed'));
+
+  Promise.all([cvReady, camReady]).then(async ()=>{
+    setLibStatus('Initializing…');
+
+    detectorRunning = true;
+    requestAnimationFrame(loop);
+
+    try{
+      // Warm up OCR silently
+      tWorker = await Tesseract.createWorker('eng', 1);
+      await tWorker.setParameters({ tessedit_pageseg_mode: 6, preserve_interword_spaces: '1' });
+      els.status.textContent = 'Camera & OCR ready';
+    }catch{/* ignore */}
+
+    // All set — hide the loader
+    hideLib();
+  });
+
+  setFilter('original');
+  wire();
+}
+
 document.addEventListener('DOMContentLoaded', boot);

@@ -88,21 +88,7 @@
   <!-- Optional page backdrop dim when sheet open -->
   <div id="backdrop" class="backdrop" hidden></div>
 
-
-  <!-- Debug panel -->
-<div class="debug-panel" id="debugPanel" aria-live="polite">
-  <label class="dbg-item">
-    <input type="checkbox" id="toggleMask">
-    <span>Show Mask</span>
-  </label>
-  <label class="dbg-item">
-    <input type="checkbox" id="toggleQuad">
-    <span>Show Quad</span>
-  </label>
-</div>
-
 <script>
-  window.__cvReady = false;
   window.Module = {
     locateFile: (p) => p, // CDN serves both js & wasm from same path
     onRuntimeInitialized(){ window.__cvReady = true; }
