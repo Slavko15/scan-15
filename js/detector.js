@@ -189,9 +189,9 @@ function detectSimple(srcRGBA) {
     gray = new cv.Mat();
     cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
     
-    // Apply Gaussian blur
+    // Apply Gaussian blur (matching opencvjs-document-scanner parameters)
     blur = new cv.Mat();
-    cv.GaussianBlur(gray, blur, new cv.Size(5, 5), 0, 0, cv.BORDER_DEFAULT);
+    cv.GaussianBlur(gray, blur, new cv.Size(3, 3), 0, 0, cv.BORDER_DEFAULT);
     
     // Apply Otsu thresholding
     thresh = new cv.Mat();
