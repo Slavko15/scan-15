@@ -665,13 +665,13 @@ function enterEditMode() {
     els.btnAdjust.style.display = 'none';
   }
   if (els.btnApply) {
-    els.btnApply.hidden = false;
-    els.btnApply.style.display = '';
+    els.btnApply.removeAttribute('hidden'); // Remove hidden attribute first
+    els.btnApply.style.display = 'inline-block';
     console.log('✅ Apply button shown');
   }
   if (els.btnCancel) {
-    els.btnCancel.hidden = false;
-    els.btnCancel.style.display = '';
+    els.btnCancel.removeAttribute('hidden'); // Remove hidden attribute first
+    els.btnCancel.style.display = 'inline-block';
     console.log('✅ Cancel button shown');
   }
   
@@ -719,13 +719,12 @@ function enterEditMode() {
     els.btnSave.style.display = 'none';
   }
   
-  // Make actions container float and remain interactive
+  // Make actions container remain interactive (keep absolute positioning inside fixed parent)
   const actionsDiv = document.querySelector('.sheet .actions');
   if (actionsDiv) {
     actionsDiv.style.display = 'flex';
     actionsDiv.style.visibility = 'visible';
     actionsDiv.style.pointerEvents = 'auto'; // Keep buttons clickable
-    actionsDiv.style.position = 'fixed'; // Float over everything
     actionsDiv.style.zIndex = '20'; // Above all other elements
   }
   
@@ -836,7 +835,6 @@ function exitEditMode(apply = false) {
     actionsDiv.style.display = '';
     actionsDiv.style.visibility = '';
     actionsDiv.style.pointerEvents = '';
-    actionsDiv.style.position = '';
     actionsDiv.style.zIndex = '';
   }
   
