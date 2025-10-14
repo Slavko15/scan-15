@@ -842,9 +842,9 @@ function boot(){
   // Show loader state
   setLibStatus('Loading OpenCV…');
   
-  // Make preview sheet VISIBLE on initialization (keeping capture view visible)
-  if(els.sheet) els.sheet.hidden = false;
-  if(els.backdrop) els.backdrop.hidden = false;
+  // Ensure preview sheet is hidden on initialization
+  if(els.sheet) els.sheet.hidden = true;
+  if(els.backdrop) els.backdrop.hidden = true;
   
   // Ensure dropdown menus are hidden on initialization
   if(els.filterMenu) els.filterMenu.hidden = true;
