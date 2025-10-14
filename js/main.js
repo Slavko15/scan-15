@@ -31,7 +31,7 @@ const els = {
   preview: document.getElementById('preview'),
   btnRetake: document.getElementById('btnRetake'),
   btnSave: document.getElementById('btnSave'),
-  btnAdjust: document.getElementById('btnAdjust'),
+  btnEdit: document.getElementById('btnEdit'),
   btnApply: document.getElementById('btnApply'),
 
   flash: document.getElementById('flash'),
@@ -64,10 +64,24 @@ let stream = null, track = null, detectorRunning = false;
 let lastQuad = null, smoothQuad = null, stableCount = 0, autoMode = false;
 let detScale = { sx: 1, sy: 1 }, croppedCanvas = null;
 
-const SMOOTH_ALPHA = 0.18;
+let editMode = false;
+let editQuad = null;
+let lastVideoQuad = null;
+let dragIdx = -1;
+
+const SMOOTH_ALPHA = 0.12;
 let lockActive = false, lockFrames = 0;
 const LOCK_HYST = 18;
-let MAX_STEP_PX = 8; // set to 6 if you still see jitter
+let MAX_STEP_PX = 6;
+
+function syncOverlaySize(){
+  if(!els.overlay) return;
+  const { clientWidth: w, clientHeight: h } = els.overlay;
+  if(els.overlay.width !== w) els.overlay.width = w;
+  if(els.overlay.height !== h) els.overlay.height = h;
+}
+window.addEventListener('resize', syncOverlaySize);
+syncOverlaySize();
 
 // detection canvas (reused)
 const detCanvas = document.createElement('canvas');
@@ -115,6 +129,7 @@ async function initCamera(){
   els.cam.setAttribute('autoplay','');
   els.cam.muted = true;
   try{ await els.cam.play(); }catch{}
+  syncOverlaySize();
 
   stream = s;
   track = s.getVideoTracks()[0];
@@ -125,6 +140,8 @@ async function initCamera(){
 function loop(){
   if(!detectorRunning) return;
   if(els.cam.readyState < 2){ requestAnimationFrame(loop); return; }
+  if(!els.cam.videoWidth || !els.cam.videoHeight){ requestAnimationFrame(loop); return; }
+  syncOverlaySize();
 
   const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
   const maxDim = 1440; // a bit larger to help pale edges
@@ -160,12 +177,14 @@ if (window.__debugMasks){
       }
     }
 
-    // detection → video → overlay
-    const overlayQuad = videoToOverlayPoints(
-      smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })),
-      els.cam, els.overlay
-    );
-    drawOverlay(els.overlay, overlayQuad, stableCount);
+    const videoQuad = smoothQuad?.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy }));
+    const overlayQuad = videoQuad ? videoToOverlayPoints(videoQuad, els.cam, els.overlay) : null;
+
+    if(editMode && editQuad){
+      drawOverlay(els.overlay, editQuad, 0);
+    } else {
+      drawOverlay(els.overlay, overlayQuad, stableCount);
+    }
 
     const same = lastQuad ? iouBox(bboxFromQuad(lastQuad), bboxFromQuad(quad)) > 0.85 : false;
     lockFrames = same ? Math.min(lockFrames+1,60) : Math.max(lockFrames-1,0);
@@ -184,7 +203,9 @@ if (window.__debugMasks){
       stableCount = 0;
     }
   } else {
-    drawOverlay(els.overlay, null, 0);
+    if(!(editMode && editQuad)){
+      drawOverlay(els.overlay, null, 0);
+    }
     stableCount = 0; lastQuad = null; smoothQuad = null; lockActive = false; lockFrames = 0;
     if(els.callout) els.callout.hidden = true;
   }
@@ -194,7 +215,17 @@ if (window.__debugMasks){
 }
 
 // ------------ Capture / filters / OCR ------------
-async function captureWithQuad(quad){
+async function captureWithQuad(videoSpaceQuadOverride){
+  if(videoSpaceQuadOverride){
+    lastVideoQuad = videoSpaceQuadOverride.map(p=>({ ...p }));
+  }
+  const quad = (videoSpaceQuadOverride !== undefined) ? videoSpaceQuadOverride : lastVideoQuad;
+
+  editMode = false;
+  editQuad = null;
+  dragIdx = -1;
+  if(els.btnApply) els.btnApply.hidden = true;
+
   if(els.flash){
     els.flash.classList.add('show'); els.flash.hidden = false;
     setTimeout(()=>{ els.flash.classList.remove('show'); els.flash.hidden = true; }, 150);
@@ -318,12 +349,18 @@ function saveJpg(){
 // ------------ Wire & Boot ------------
 function wire(){
   els.btnCapture.addEventListener('click', ()=>{
-    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : lastQuad;
-    captureWithQuad(q);
+    const detQuad = smoothQuad || lastQuad;
+    const videoQuad = detQuad ? detQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
+    lastVideoQuad = videoQuad ? videoQuad.map(p=>({ ...p })) : null;
+    captureWithQuad();
   });
   els.btnRetake.addEventListener('click', ()=>{
     els.sheet.hidden = true;
     if(els.backdrop) els.backdrop.hidden = true;
+    editMode = false;
+    editQuad = null;
+    dragIdx = -1;
+    if(els.btnApply) els.btnApply.hidden = true;
   });
   els.btnSave.addEventListener('click', saveJpg);
   els.btnTorch.addEventListener('click', toggleTorch);
@@ -338,11 +375,79 @@ function wire(){
   els.fGray?.addEventListener('click', ()=>setFilter('gray'));
   els.fBinarize?.addEventListener('click', ()=>setFilter('binary'));
 
-  // Keep overlay aligned on resize/orientation change
-  window.addEventListener('resize', ()=>{
-    const q = smoothQuad ? smoothQuad.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy })) : null;
-    drawOverlay(els.overlay, q ? videoToOverlayPoints(q, els.cam, els.overlay) : null, stableCount);
+  els.btnEdit?.addEventListener('click', ()=>{
+    if(!lastVideoQuad) return;
+    syncOverlaySize();
+    editQuad = videoToOverlayPoints(lastVideoQuad, els.cam, els.overlay);
+    if(!editQuad) return;
+    editMode = true;
+    if(els.btnApply) els.btnApply.hidden = false;
+    drawOverlay(els.overlay, editQuad, 0);
   });
+
+  els.btnApply?.addEventListener('click', async ()=>{
+    if(!editMode || !editQuad) return;
+    syncOverlaySize();
+    const vw = els.cam.videoWidth, vh = els.cam.videoHeight;
+    if(!vw || !vh) return;
+    const ow = els.overlay.clientWidth, oh = els.overlay.clientHeight;
+    const va = vw/vh, oa = ow/oh;
+    let drawW, drawH, offX, offY;
+    if (va > oa) { drawW = ow; drawH = ow/va; offX = 0; offY = (oh - drawH)/2; }
+    else { drawH = oh; drawW = oh*va; offY = 0; offX = (ow - drawW)/2; }
+    const sx = drawW / vw, sy = drawH / vh;
+
+    const editedVideoQuad = editQuad.map(p => ({
+      x: (p.x - offX) / sx,
+      y: (p.y - offY) / sy
+    }));
+
+    await captureWithQuad(editedVideoQuad);
+    editMode = false;
+    editQuad = null;
+    if(els.btnApply) els.btnApply.hidden = true;
+  });
+
+  els.overlay.addEventListener('pointerdown', (e)=>{
+    if(!editMode || !editQuad) return;
+    const r = els.overlay.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    dragIdx = editQuad.findIndex(p => Math.hypot(p.x - x, p.y - y) < 16);
+    if(dragIdx >= 0){
+      els.overlay.setPointerCapture?.(e.pointerId);
+    }
+  });
+
+  els.overlay.addEventListener('pointermove', (e)=>{
+    if(!editMode || dragIdx < 0) return;
+    const r = els.overlay.getBoundingClientRect();
+    editQuad[dragIdx] = { x: e.clientX - r.left, y: e.clientY - r.top };
+    drawOverlay(els.overlay, editQuad, 0);
+  });
+
+  const releaseDrag = (e)=>{
+    if(dragIdx < 0) return;
+    if(els.overlay.hasPointerCapture?.(e.pointerId)){
+      els.overlay.releasePointerCapture(e.pointerId);
+    }
+    dragIdx = -1;
+  };
+
+  els.overlay.addEventListener('pointerup', releaseDrag);
+  els.overlay.addEventListener('pointercancel', releaseDrag);
+
+  // Keep overlay aligned on resize/orientation change
+  const ro = window.ResizeObserver ? new ResizeObserver(()=>{
+    syncOverlaySize();
+    const videoQuad = smoothQuad?.map(p=>({ x:p.x*detScale.sx, y:p.y*detScale.sy }));
+    const overlayQuad = videoQuad ? videoToOverlayPoints(videoQuad, els.cam, els.overlay) : null;
+    if(editMode && editQuad){
+      drawOverlay(els.overlay, editQuad, 0);
+    } else {
+      drawOverlay(els.overlay, overlayQuad, stableCount);
+    }
+  }) : null;
+  ro?.observe(document.querySelector('.cam-wrap') || document.body);
 }
 
 function boot(){
@@ -367,8 +472,20 @@ function boot(){
   Promise.all([cvReady, camReady]).then(async ()=>{
     setLibStatus('Initializing…');
 
-    detectorRunning = true;
-    requestAnimationFrame(loop);
+    const startLoop = ()=>{
+      if(detectorRunning) return;
+      detectorRunning = true;
+      syncOverlaySize();
+      requestAnimationFrame(loop);
+    };
+
+    if(els.cam.readyState >= 2 && els.cam.videoWidth && els.cam.videoHeight){
+      startLoop();
+    } else {
+      const once = ()=>{ startLoop(); };
+      els.cam.addEventListener('loadedmetadata', once, { once:true });
+      els.cam.addEventListener('canplay', once, { once:true });
+    }
 
     try{
       // Warm up OCR silently
