@@ -397,6 +397,7 @@ async function applyFocusMode(mode){
     // Check if focus modes are supported
     if(!caps?.focusMode && !caps?.focusDistance){
       console.log('Focus control not supported on this device');
+      focusMode = mode; // Update state even if not supported for UI consistency
       return;
     }
     
@@ -420,10 +421,14 @@ async function applyFocusMode(mode){
     
     if(constraints.advanced.length > 0){
       await track.applyConstraints(constraints);
-      focusMode = mode;
     }
+    
+    // Always update the focus mode state for UI consistency
+    focusMode = mode;
   }catch(e){
     console.warn('Focus mode update failed:', e);
+    // Still update the mode for UI consistency even on error
+    focusMode = mode;
   }
 }
 
