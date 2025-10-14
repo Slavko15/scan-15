@@ -202,13 +202,12 @@ function detectSimple(srcRGBA) {
     hierarchy = new cv.Mat();
     cv.findContours(thresh, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
     
-    // Find the largest contour (must be at least 5% of image area to be valid)
-    const minArea = srcRGBA.rows * srcRGBA.cols * 0.05;
+    // Find the largest contour (no minimum area - matches opencvjs-document-scanner)
     let maxArea = 0;
     let maxContourIndex = -1;
     for (let i = 0; i < contours.size(); i++) {
       const contourArea = cv.contourArea(contours.get(i));
-      if (contourArea > maxArea && contourArea > minArea) {
+      if (contourArea > maxArea) {
         maxArea = contourArea;
         maxContourIndex = i;
       }
