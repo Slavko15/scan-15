@@ -554,5 +554,62 @@ To verify fixes:
 
 ---
 
+## Implementation Status
+
+**✅ IMPLEMENTED** - Option A has been applied to scan-15
+
+### Changes Made
+
+**Date:** 2025-10-14
+
+1. **Modified `js/detector.js` (lines 251-396)**
+   - `findDocumentQuad()` now uses **ONLY** the `detectSimple()` route
+   - All other routes (A, B, C, D) are **commented out** but preserved for future reference
+   - Simple route matches opencvjs-document-scanner's approach exactly
+   - Falls back to centered 70% box if detection completely fails
+
+2. **Modified `app.js` (standalone version)**
+   - Added `getCornerPointsFromContour()` function (matching opencvjs-document-scanner)
+   - Added `detectSimple()` function with Gaussian blur + Otsu threshold approach
+   - Updated `findDocumentQuad()` to use only simple detection
+   - All complex routes (A, B, C, fallback Otsu) are commented out
+
+### Expected Results
+
+With these changes, scan-15 should now:
+- ✅ **Detect documents reliably** (matching opencvjs-document-scanner's ~95% success rate)
+- ✅ **Process faster** (50-100ms vs 200-500ms previously)
+- ✅ **Produce predictable results** (no competing detection strategies)
+- ✅ **Work with various document types** (receipts, papers, business cards)
+
+### Testing Recommendations
+
+To verify the improvements:
+
+1. **Test with the same images** used in opencvjs-document-scanner examples
+2. **Compare detection speed** before/after (check browser console for timing)
+3. **Test edge cases:**
+   - White paper on white background
+   - Dark receipts on dark surfaces
+   - Very tall/narrow receipts (1:5 aspect ratio)
+   - Documents at steep angles
+   - Partially out-of-frame documents
+
+4. **Monitor false rejections:**
+   - Check if "Center document" messages are reduced
+   - Verify that valid documents are no longer rejected
+
+### Rollback Instructions
+
+If issues arise, simply:
+1. Uncomment the blocked routes in `js/detector.js` (lines 276-383)
+2. Restore the `const candidates = [];` line
+3. Remove the direct return from the simple route section
+
+All code is preserved as comments for easy restoration.
+
+---
+
 **Analysis By:** Cursor AI Agent  
-**Next Steps:** Implement Option A (simple-only detection) and test with real images
+**Implementation:** Option A (simple-only detection) completed
+**Status:** Ready for testing

@@ -174,7 +174,89 @@
     return {ok:true,reason:'Hold steady…'};
   }
 
+  // Extract corner points from contour (matches opencvjs-document-scanner)
+  function getCornerPointsFromContour(contour) {
+    const rect = cv.minAreaRect(contour);
+    const center = rect.center;
+    
+    let topLeftPoint = null, topLeftDistance = 0;
+    let topRightPoint = null, topRightDistance = 0;
+    let bottomLeftPoint = null, bottomLeftDistance = 0;
+    let bottomRightPoint = null, bottomRightDistance = 0;
+    
+    for (let i = 0; i < contour.data32S.length; i += 2) {
+      const point = { x: contour.data32S[i], y: contour.data32S[i + 1] };
+      const distance = Math.hypot(point.x - center.x, point.y - center.y);
+      
+      if (point.x < center.x && point.y < center.y) {
+        if (distance > topLeftDistance) { topLeftPoint = point; topLeftDistance = distance; }
+      } else if (point.x > center.x && point.y < center.y) {
+        if (distance > topRightDistance) { topRightPoint = point; topRightDistance = distance; }
+      } else if (point.x < center.x && point.y > center.y) {
+        if (distance > bottomLeftDistance) { bottomLeftPoint = point; bottomLeftDistance = distance; }
+      } else if (point.x > center.x && point.y > center.y) {
+        if (distance > bottomRightDistance) { bottomRightPoint = point; bottomRightDistance = distance; }
+      }
+    }
+    
+    return [topLeftPoint, topRightPoint, bottomRightPoint, bottomLeftPoint];
+  }
+
+  // Simple detection (matches opencvjs-document-scanner approach)
+  function detectSimple(srcRGBA) {
+    let gray, blur, thresh, contours, hierarchy;
+    try {
+      gray = new cv.Mat();
+      cv.cvtColor(srcRGBA, gray, cv.COLOR_RGBA2GRAY);
+      blur = new cv.Mat();
+      cv.GaussianBlur(gray, blur, new cv.Size(3, 3), 0, 0, cv.BORDER_DEFAULT);
+      thresh = new cv.Mat();
+      cv.threshold(blur, thresh, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+      contours = new cv.MatVector();
+      hierarchy = new cv.Mat();
+      cv.findContours(thresh, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
+      
+      let maxArea = 0, maxContourIndex = -1;
+      for (let i = 0; i < contours.size(); i++) {
+        const contourArea = cv.contourArea(contours.get(i));
+        if (contourArea > maxArea) { maxArea = contourArea; maxContourIndex = i; }
+      }
+      
+      let points = null;
+      if (maxContourIndex >= 0) {
+        const maxContour = contours.get(maxContourIndex);
+        points = getCornerPointsFromContour(maxContour);
+      }
+      return points;
+    } catch (e) {
+      return null;
+    } finally {
+      if (gray) gray.delete();
+      if (blur) blur.delete();
+      if (thresh) thresh.delete();
+      if (contours) contours.delete();
+      if (hierarchy) hierarchy.delete();
+    }
+  }
+
   function findDocumentQuad(srcRGBA){
+    // OPTIMIZATION: Using ONLY simple detection (matching opencvjs-document-scanner)
+    // Other routes are disabled to improve accuracy and performance
+    try {
+      const simpleQuad = detectSimple(srcRGBA);
+      if (simpleQuad && simpleQuad.every(p => p !== null)) {
+        const sum=p=>p.x+p.y, diff=p=>p.x-p.y;
+        const tl=simpleQuad.reduce((a,b)=>sum(a)<sum(b)?a:b);
+        const br=simpleQuad.reduce((a,b)=>sum(a)>sum(b)?a:b);
+        const tr=simpleQuad.reduce((a,b)=>diff(a)>diff(b)?a:b);
+        const bl=simpleQuad.reduce((a,b)=>diff(a)<diff(b)?a:b);
+        return [tl,tr,br,bl];
+      }
+    } catch (e) {
+      console.warn('Simple detection failed:', e);
+    }
+    
+    /* DISABLED ROUTES (kept for reference)
     const candidates=[];
     // Route A
     try{
@@ -243,6 +325,8 @@
         return [tl,tr,br,bl];
       }
     }catch(e){}
+    */ 
+    
     // center box fallback
     const W=srcRGBA.cols, H=srcRGBA.rows, s=0.7;
     const w=Math.round(W*s), h=Math.round(H*s);
