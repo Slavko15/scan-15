@@ -413,8 +413,13 @@ textarea#ocrText:placeholder-shown:not(:focus){
 
 /* Edit mode overlay cursor */
 #overlay.edit-mode {
-  cursor: move;
+  cursor: grab;
   touch-action: none; /* Prevent scrolling while dragging corners */
+  z-index: 20; /* Ensure overlay is above everything during edit */
+}
+
+#overlay.edit-mode:active {
+  cursor: grabbing;
 }
 
 /* Improve visibility during corner adjustment */
@@ -422,6 +427,11 @@ textarea#ocrText:placeholder-shown:not(:focus){
   background: #164830cc;
   border-color: #48ff8c;
   color: #caffe2;
+}
+
+/* Make camera view more prominent during edit mode */
+.cam-wrap.editing {
+  z-index: 18;
 }
 
 /* ===== OpenCV loader overlay ===== */

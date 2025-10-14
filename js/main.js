@@ -523,9 +523,50 @@ async function toggleTorch(){
 }
 function saveJpg(){
   if(!croppedCanvas) return;
+  
+  // Apply the current filter before saving
+  let canvasToSave = croppedCanvas;
+  
+  if(filterMode !== 'original'){
+    // Create a temporary canvas to apply the filter
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = croppedCanvas.width;
+    tempCanvas.height = croppedCanvas.height;
+    const tempCtx = tempCanvas.getContext('2d');
+    
+    if(filterMode === 'gray'){
+      // Apply grayscale filter
+      const src = cv.imread(croppedCanvas);
+      const gray = new cv.Mat();
+      const rgba = new cv.Mat();
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.cvtColor(gray, rgba, cv.COLOR_GRAY2RGBA);
+      cv.imshow(tempCanvas, rgba);
+      src.delete();
+      gray.delete();
+      rgba.delete();
+      canvasToSave = tempCanvas;
+    } else if(filterMode === 'binary'){
+      // Apply binarize filter
+      const src = cv.imread(croppedCanvas);
+      const gray = new cv.Mat();
+      const binary = new cv.Mat();
+      const rgba = new cv.Mat();
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.adaptiveThreshold(gray, binary, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY, 21, 10);
+      cv.cvtColor(binary, rgba, cv.COLOR_GRAY2RGBA);
+      cv.imshow(tempCanvas, rgba);
+      src.delete();
+      gray.delete();
+      binary.delete();
+      rgba.delete();
+      canvasToSave = tempCanvas;
+    }
+  }
+  
   const a = document.createElement('a');
   a.download = 'scan.jpg';
-  a.href = croppedCanvas.toDataURL('image/jpeg', 0.9);
+  a.href = canvasToSave.toDataURL('image/jpeg', 0.9);
   a.click();
   if(els.backdrop) els.backdrop.hidden = true;
 }
@@ -543,17 +584,23 @@ function enterEditMode() {
   // Update UI
   els.overlay.style.pointerEvents = 'auto';
   els.overlay.classList.add('edit-mode');
+  document.querySelector('.cam-wrap')?.classList.add('editing');
   els.btnAdjust.hidden = true;
   els.btnApply.hidden = false;
   els.btnCancel.hidden = false;
   
-  // Hide sheet temporarily for better visibility
-  if (els.sheet) els.sheet.style.opacity = '0.3';
+  // Hide sheet completely for better visibility - no overlap
+  if (els.sheet) {
+    els.sheet.style.display = 'none';
+  }
+  if (els.backdrop) {
+    els.backdrop.style.display = 'none';
+  }
   
   // Redraw overlay in edit mode
   drawOverlay(els.overlay, editQuad, 0, true, activeCorner);
   
-  els.status.textContent = 'Drag corners to adjust';
+  els.status.textContent = 'Drag corners to adjust (1=TL, 2=TR, 3=BR, 4=BL)';
 }
 
 function exitEditMode(apply = false) {
@@ -564,12 +611,18 @@ function exitEditMode(apply = false) {
   // Update UI
   els.overlay.style.pointerEvents = 'none';
   els.overlay.classList.remove('edit-mode');
+  document.querySelector('.cam-wrap')?.classList.remove('editing');
   els.btnAdjust.hidden = false;
   els.btnApply.hidden = true;
   els.btnCancel.hidden = true;
   
-  // Restore sheet opacity
-  if (els.sheet) els.sheet.style.opacity = '1';
+  // Restore sheet visibility
+  if (els.sheet) {
+    els.sheet.style.display = '';
+  }
+  if (els.backdrop) {
+    els.backdrop.style.display = '';
+  }
   
   if (apply && editQuad) {
     // Convert edited overlay quad back to video coordinates
@@ -622,8 +675,8 @@ function handlePointerStart(e) {
   const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
   const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
   
-  // Larger touch target on mobile (50px radius vs 40px for mouse)
-  const threshold = e.touches ? 50 : 40;
+  // Larger touch target on mobile (70px radius vs 60px for mouse)
+  const threshold = e.touches ? 70 : 60;
   activeCorner = findNearestCorner(editQuad, x, y, threshold);
   
   if (activeCorner >= 0) {
@@ -641,7 +694,7 @@ function handlePointerMove(e) {
     const rect = els.overlay.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const nearCorner = findNearestCorner(editQuad, x, y, 40);
+    const nearCorner = findNearestCorner(editQuad, x, y, 60);
     els.overlay.style.cursor = nearCorner >= 0 ? 'grab' : 'default';
   }
   
