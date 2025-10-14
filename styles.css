@@ -68,6 +68,16 @@ body{
   -webkit-user-select: none;
 }
 
+/* Frozen frame display for edit mode */
+#editFrame{
+  position:absolute; inset:0;
+  width:100%; height:100%;
+  object-fit: contain; /* preserve aspect, same as camera */
+  background:#000;
+  display: none; /* Hidden by default, shown during edit mode */
+  z-index: 17; /* Above camera (0), below overlay (18) */
+}
+
 .controls{
   position:absolute; left:50%; bottom:24px; transform: translateX(-50%);
   display:flex; gap:8px; align-items:center; justify-content:center;
