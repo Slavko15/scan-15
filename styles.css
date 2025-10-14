@@ -66,6 +66,7 @@ body{
   pointer-events:none;
   user-select: none; /* Prevent text selection while dragging */
   -webkit-user-select: none;
+  z-index: 5; /* Above camera in normal mode */
 }
 
 /* Frozen frame display for edit mode */
@@ -308,7 +309,7 @@ textarea#ocrText:placeholder-shown:not(:focus){
   background: rgba(0, 0, 0, 0.2); /* Lighter backdrop */
   z-index: 14; /* Below sheet but above camera */
   pointer-events: none;
-  transition: opacity 200ms ease;
+  transition: opacity 200ms ease, background 200ms ease;
 }
 
 /* Mobile tweaks */
@@ -424,12 +425,22 @@ textarea#ocrText:placeholder-shown:not(:focus){
 /* Edit mode overlay cursor */
 #overlay.edit-mode {
   cursor: grab;
-  touch-action: none; /* Prevent scrolling while dragging corners */
-  z-index: 18; /* Same as camera view, below action buttons (z-index: 19) */
+  touch-action: none; /* Prevent scrolling while dragging corners/edges */
+  z-index: 18; /* Above backdrop (z-index: 16), below buttons (z-index: 20) */
+  position: fixed; /* Ensure it covers the full screen in edit mode */
 }
 
 #overlay.edit-mode:active {
   cursor: grabbing;
+}
+
+/* Different cursors for different interaction modes */
+#overlay.edit-mode.dragging-corner {
+  cursor: grabbing !important;
+}
+
+#overlay.edit-mode.dragging-edge {
+  cursor: move !important;
 }
 
 /* Improve visibility during corner adjustment */
@@ -441,11 +452,12 @@ textarea#ocrText:placeholder-shown:not(:focus){
   padding: 8px 14px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
   backdrop-filter: blur(12px);
+  z-index: 19; /* Above overlay, below buttons */
 }
 
 /* Make camera view more prominent during edit mode */
 .cam-wrap.editing {
-  z-index: 18;
+  z-index: 17; /* Above backdrop (z-index: 16) */
   /* Add subtle scale animation to focus attention */
   animation: editModeFocus 0.3s ease-out;
 }
@@ -469,6 +481,15 @@ textarea#ocrText:placeholder-shown:not(:focus){
   letter-spacing: 0.3px;
   box-shadow: 0 2px 8px rgba(72, 255, 140, 0.3);
   animation: pulseGlow 2s ease-in-out infinite;
+}
+
+/* Ensure Apply and Cancel buttons are never accidentally hidden */
+.sheet .actions #btnApply:not([hidden]) {
+  display: inline-block !important;
+}
+
+.sheet .actions #btnCancel:not([hidden]) {
+  display: inline-block !important;
 }
 
 @keyframes pulseGlow {
