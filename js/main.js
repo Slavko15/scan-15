@@ -32,6 +32,7 @@ const els = {
 
   sheet: document.getElementById('sheet'),
   preview: document.getElementById('preview'),
+  emptyPreview: document.getElementById('emptyPreview'),
   btnRetake: document.getElementById('btnRetake'),
   btnSave: document.getElementById('btnSave'),
   btnAdjust: document.getElementById('btnAdjust'),
@@ -396,6 +397,12 @@ async function captureWithQuad(quad){
   els.sheet.hidden = false;
   if(els.backdrop) els.backdrop.hidden = false;
   
+  // Hide empty preview message when we have a capture
+  if(els.emptyPreview) els.emptyPreview.classList.add('hidden');
+  
+  // Make sheet fullscreen when showing captured content
+  if(els.sheet) els.sheet.classList.add('fullscreen');
+  
   // Show Adjust button only if we have a quad
   if (els.btnAdjust) {
     els.btnAdjust.hidden = !originalQuad;
@@ -690,12 +697,25 @@ function wire(){
     if(editMode) {
       exitEditMode(false);
     }
-    // Hide preview sheet and return to capture view
-    els.sheet.hidden = true;
-    if(els.backdrop) els.backdrop.hidden = true;
+    // Keep preview sheet visible but show empty state
+    // els.sheet.hidden = true; // Changed: keep it visible
+    // if(els.backdrop) els.backdrop.hidden = true; // Changed: keep backdrop
     // Clear the cropped canvas
     croppedCanvas = null;
     originalQuad = null;
+    
+    // Show empty preview message again
+    if(els.emptyPreview) els.emptyPreview.classList.remove('hidden');
+    
+    // Remove fullscreen mode to show split view
+    if(els.sheet) els.sheet.classList.remove('fullscreen');
+    
+    // Clear the preview canvas
+    if(els.preview) {
+      const ctx = els.preview.getContext('2d');
+      ctx.clearRect(0, 0, els.preview.width, els.preview.height);
+    }
+    
     // Resume detector if not already running
     if(!detectorRunning) {
       detectorRunning = true;
@@ -822,9 +842,9 @@ function boot(){
   // Show loader state
   setLibStatus('Loading OpenCV…');
   
-  // Ensure preview sheet is hidden on initialization
-  if(els.sheet) els.sheet.hidden = true;
-  if(els.backdrop) els.backdrop.hidden = true;
+  // Make preview sheet VISIBLE on initialization (keeping capture view visible)
+  if(els.sheet) els.sheet.hidden = false;
+  if(els.backdrop) els.backdrop.hidden = false;
   
   // Ensure dropdown menus are hidden on initialization
   if(els.filterMenu) els.filterMenu.hidden = true;
