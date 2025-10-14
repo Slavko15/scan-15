@@ -59,16 +59,22 @@
 
       <!-- Floating filter controls at top -->
       <div class="filters">
-        <div class="btn-group">
-          <button id="fOriginal" class="btn small primary">Original</button>
-          <button id="fGray" class="btn small">Grayscale</button>
-          <button id="fBinarize" class="btn small">Binarize</button>
+        <div class="filter-dropdown">
+          <button id="btnFilter" class="btn small primary">Filter: Grayscale ▾</button>
+          <div id="filterMenu" class="dropdown-menu" hidden>
+            <button id="fOriginal" class="dropdown-item">Original</button>
+            <button id="fGray" class="dropdown-item active">Grayscale</button>
+            <button id="fBinarize" class="dropdown-item">Binarize</button>
+          </div>
         </div>
-        <div class="options">
-          <label><input id="optEnhance" type="checkbox" /> Enhance</label>
-          <label><input id="optShadow" type="checkbox" /> Shadow</label>
-          <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
-          <label><input id="optSR" type="checkbox" /> Super-Res</label>
+        <div class="options-dropdown">
+          <button id="btnOptions" class="btn small">Options ▾</button>
+          <div id="optionsMenu" class="dropdown-menu" hidden>
+            <label><input id="optEnhance" type="checkbox" /> Enhance</label>
+            <label><input id="optShadow" type="checkbox" /> Shadow</label>
+            <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
+            <label><input id="optSR" type="checkbox" /> Super-Res</label>
+          </div>
         </div>
       </div>
 
