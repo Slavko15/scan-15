@@ -28,26 +28,17 @@
 </div>
   
   <div id="app">
-    <header class="topbar">
-      <div class="title">Scanner</div>
-      <div id="status" class="status">Loading…</div>
-    </header>
+    <!-- SCREEN 1: Capture Mode (Main Stage) -->
+    <section id="captureScreen" class="screen active">
+      <header class="topbar">
+        <div class="title">Scanner</div>
+        <div id="status" class="status">Loading…</div>
+      </header>
 
-    <main class="cam-wrap">
       <!-- Video stream - iOS Safari requires specific attributes for camera -->
       <video id="cam" autoplay playsinline muted webkit-playsinline="true"></video>
       <!-- Overlay for guidance -->
       <canvas id="overlay"></canvas>
-      <!-- Frozen frame for edit mode - shows captured frame instead of live camera -->
-      <canvas id="editFrame"></canvas>
-
-      <!-- On-screen controls -->
-      <div class="controls">
-        <button id="btnTorch" class="btn">Torch</button>
-        <button id="btnFocus" class="btn primary">Focus</button>
-        <button id="btnAuto" class="btn">Auto</button>
-        <button id="btnCapture" class="btn primary">Capture</button>
-      </div>
 
       <!-- Guidance callout -->
       <div id="callout" class="callout" hidden>
@@ -56,21 +47,47 @@
 
       <!-- Flash effect -->
       <div id="flash" class="flash" hidden></div>
-    </main>
 
-    <!-- Full screen preview -->
-    <section id="sheet" class="sheet" hidden>
+      <!-- Floating action buttons -->
+      <div class="floating-actions">
+        <button id="btnCapture" class="btn-fab primary" aria-label="Capture">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+      </div>
+      
+      <div class="floating-secondary">
+        <button id="btnTorch" class="btn-icon" aria-label="Toggle Torch">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 2h6l3 7H6l3-7z"/>
+            <path d="M12 9v13"/>
+            <circle cx="12" cy="17" r="3"/>
+          </svg>
+        </button>
+        <button id="btnSettings" class="btn-icon" aria-label="Settings">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M12 1v6m0 6v10M4.22 4.22l4.24 4.24m5.08 5.08l4.24 4.24M1 12h6m6 0h10M4.22 19.78l4.24-4.24m5.08-5.08l4.24-4.24"/>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: Preview Mode -->
+    <section id="previewScreen" class="screen">
+      <header class="topbar">
+        <div class="title">Preview</div>
+        <div id="previewStatus" class="status"></div>
+      </header>
+
       <!-- Preview canvas centered -->
-      <div class="sheet-row preview-container">
+      <div class="preview-container">
         <canvas id="preview"></canvas>
-        <div id="emptyPreview" class="empty-preview">
-          <div class="empty-icon">📸</div>
-          <h2>Capture Preview</h2>
-          <p>Point your camera at a document and tap <strong>Capture</strong> to see it here</p>
-        </div>
       </div>
 
-      <!-- Floating filter controls at top -->
+      <!-- Floating filter controls -->
       <div class="filters">
         <div class="filter-dropdown">
           <button id="btnFilter" class="btn small primary">Filter: Grayscale ▾</button>
@@ -80,34 +97,171 @@
             <button id="fBinarize" class="dropdown-item">B&W</button>
           </div>
         </div>
-        <div class="options-dropdown">
-          <button id="btnOptions" class="btn small">Options ▾</button>
-          <div id="optionsMenu" class="dropdown-menu" hidden>
-            <label><input id="optEnhance" type="checkbox" /> Enhance</label>
-            <label><input id="optShadow" type="checkbox" /> Shadow</label>
-            <label><input id="optHiRes" type="checkbox" checked /> Hi-Res</label>
-            <label><input id="optSR" type="checkbox" /> Super-Res</label>
+      </div>
+
+      <!-- Floating action buttons -->
+      <div class="floating-actions">
+        <button id="btnRetake" class="btn-secondary" aria-label="Retake">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
+            <path d="M21 3v5h-5"/>
+          </svg>
+          Retake
+        </button>
+        <button id="btnEdit" class="btn-secondary" aria-label="Edit">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+          </svg>
+          Edit
+        </button>
+        <button id="btnOcr" class="btn-secondary" aria-label="OCR">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="9" y1="13" x2="15" y2="13"/>
+            <line x1="9" y1="17" x2="15" y2="17"/>
+          </svg>
+          OCR
+        </button>
+        <button id="btnSave" class="btn-primary" aria-label="Save">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+            <polyline points="17 21 17 13 7 13 7 21"/>
+            <polyline points="7 3 7 8 15 8"/>
+          </svg>
+          Save
+        </button>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: Edit Mode -->
+    <section id="editScreen" class="screen">
+      <header class="topbar">
+        <div class="title">Edit Document</div>
+        <div id="editStatus" class="status">Drag corners to adjust</div>
+      </header>
+
+      <!-- Frozen frame for editing -->
+      <canvas id="editFrame"></canvas>
+      <!-- Overlay for corner manipulation -->
+      <canvas id="editOverlay"></canvas>
+
+      <!-- Edit mode callout -->
+      <div id="editCallout" class="callout edit-hint" hidden>
+        <span id="editCalloutText">Drag corners or edges to adjust document</span>
+      </div>
+
+      <!-- Floating action buttons -->
+      <div class="floating-actions">
+        <button id="btnCancelEdit" class="btn-secondary" aria-label="Cancel">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+          Cancel
+        </button>
+        <button id="btnApplyEdit" class="btn-primary" aria-label="Apply">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+          Apply
+        </button>
+      </div>
+    </section>
+
+    <!-- SCREEN 4: OCR View -->
+    <section id="ocrScreen" class="screen">
+      <header class="topbar">
+        <button id="btnBackFromOcr" class="btn-back" aria-label="Back to Preview">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+        </button>
+        <div class="title">Text Recognition</div>
+        <div id="ocrStatus" class="status"></div>
+      </header>
+
+      <div class="ocr-content">
+        <textarea id="ocrText" placeholder="Recognized text will appear here…" spellcheck="false"></textarea>
+      </div>
+
+      <!-- Floating action buttons -->
+      <div class="floating-actions">
+        <button id="btnCopyOcr" class="btn-secondary" aria-label="Copy Text">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          Copy
+        </button>
+        <button id="btnShareOcr" class="btn-primary" aria-label="Share Text">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="18" cy="5" r="3"/>
+            <circle cx="6" cy="12" r="3"/>
+            <circle cx="18" cy="19" r="3"/>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+          </svg>
+          Share
+        </button>
+      </div>
+    </section>
+
+    <!-- Settings Modal (overlay for Capture screen) -->
+    <div id="settingsModal" class="modal" hidden>
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2>Settings</h2>
+          <button id="btnCloseSettings" class="btn-close" aria-label="Close">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div class="setting-group">
+            <label>
+              <input id="optAuto" type="checkbox" />
+              <span>Auto-capture when stable</span>
+            </label>
+          </div>
+          <div class="setting-group">
+            <label>
+              <input id="optFocus" type="checkbox" checked />
+              <span>Continuous auto-focus</span>
+            </label>
+          </div>
+          <div class="setting-group">
+            <label>
+              <input id="optEnhance" type="checkbox" />
+              <span>Auto-enhance images</span>
+            </label>
+          </div>
+          <div class="setting-group">
+            <label>
+              <input id="optShadow" type="checkbox" />
+              <span>Remove shadows</span>
+            </label>
+          </div>
+          <div class="setting-group">
+            <label>
+              <input id="optHiRes" type="checkbox" checked />
+              <span>High resolution output</span>
+            </label>
+          </div>
+          <div class="setting-group">
+            <label>
+              <input id="optSR" type="checkbox" />
+              <span>Super-resolution (2x)</span>
+            </label>
           </div>
         </div>
       </div>
-
-      <!-- Floating OCR textarea -->
-      <textarea id="ocrText" placeholder="OCR output…" spellcheck="false"></textarea>
-
-      <!-- Floating action buttons at bottom -->
-      <div class="actions">
-        <button id="btnAdjust" class="btn">Edit</button>
-        <button id="btnApply" class="btn primary" hidden>Apply</button>
-        <button id="btnCancel" class="btn" hidden>Cancel</button>
-        <button id="btnOcr" class="btn">OCR</button>
-        <button id="btnRetake" class="btn">Retake</button>
-        <button id="btnSave" class="btn primary">Save</button>
-      </div>
-    </section>
+    </div>
   </div>
-
-  <!-- Optional page backdrop dim when sheet open -->
-  <div id="backdrop" class="backdrop" hidden></div>
 
 <script>
   window.Module = {
