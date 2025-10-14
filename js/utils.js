@@ -159,29 +159,59 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
   ctx.scale(dpr, dpr);
 
   if (!quad){
-    ctx.strokeStyle = 'rgba(255,255,255,.25)';
+    // Draw guide frame when no document detected
+    ctx.strokeStyle = 'rgba(255,255,255,.3)';
     ctx.lineWidth = 2;
+    ctx.setLineDash([8, 4]);
     const pad = Math.min(w,h) * 0.08;
-    ctx.strokeRect(pad,pad, w - pad*2, h - pad*2);
+    ctx.strokeRect(pad, pad, w - pad*2, h - pad*2);
+    ctx.setLineDash([]);
     return;
   }
   
   const t = Date.now() / 300, pulse = .6 + .4 * Math.sin(t);
   
-  // Draw quad outline
+  // Draw semi-transparent overlay to dim area outside the detection
+  if (!editMode && stableCount > 10) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+    ctx.fillRect(0, 0, w, h);
+    
+    // Cut out the detected quad area
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = 'rgba(0, 0, 0, 1)';
+    ctx.beginPath();
+    ctx.moveTo(quad[0].x, quad[0].y);
+    for (let i = 1; i < 4; i++) ctx.lineTo(quad[i].x, quad[i].y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  
+  // Draw quad outline with enhanced visibility
   ctx.lineWidth = editMode ? 4 : 3;
   ctx.strokeStyle = editMode ? '#48ff8c' : (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
+  
+  // Add shadow for better visibility on any background
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  
   ctx.beginPath();
   ctx.moveTo(quad[0].x, quad[0].y);
   for (let i=1;i<4;i++) ctx.lineTo(quad[i].x, quad[i].y);
   ctx.closePath();
   ctx.stroke();
+  
+  // Reset shadow
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
 
-  // Draw corner handles
+  // Draw corner handles with enhanced visibility
   quad.forEach((p, i) => {
     ctx.beginPath();
     const isActive = editMode && i === activeCorner;
-    const radius = editMode ? (isActive ? 12 : 10) : 5;
+    const radius = editMode ? (isActive ? 14 : 11) : 6;
     
     if (editMode) {
       // Draw larger, more visible handles in edit mode
@@ -191,12 +221,31 @@ export function drawOverlay(overlayEl, quad, stableCount, editMode = false, acti
       
       // Add border for better visibility
       ctx.strokeStyle = '#000';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.5;
       ctx.stroke();
+      
+      // Add inner ring for active corner
+      if (isActive) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius - 4, 0, Math.PI * 2);
+        ctx.strokeStyle = '#48ff8c';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
     } else {
+      // Regular detection mode - draw with shadow for visibility
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+      ctx.shadowBlur = 3;
       ctx.fillStyle = (stableCount>15) ? `rgba(72,255,140,${pulse})` : '#fff';
       ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
       ctx.fill();
+      
+      // Add subtle ring
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
   });
 }

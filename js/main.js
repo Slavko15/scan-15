@@ -173,7 +173,7 @@ if (window.__debugMasks){
   
   const quad = findDocumentQuad(src);
 
-  if(quad){
+  if(quad && quad.length === 4 && quad.every(p => p && typeof p.x === 'number' && typeof p.y === 'number')){
     const cand = isDocCandidate(quad, dw, dh);
 
     if(!smoothQuad) smoothQuad = quad.map(p=>({x:p.x,y:p.y}));
@@ -241,25 +241,55 @@ async function captureWithQuad(quad){
   const sctx = srcCanvas.getContext('2d', { willReadFrequently:true });
   sctx.drawImage(els.cam, 0, 0, vw, vh);
 
-  if(!quad){
+  if(!quad || !quad.every(p => p && typeof p.x === 'number' && typeof p.y === 'number')){
+    // No valid quad detected, use full image
     croppedCanvas = srcCanvas;
   } else {
-    const wTop = Math.hypot(quad[1].x-quad[0].x, quad[1].y-quad[0].y);
-    const wBot = Math.hypot(quad[2].x-quad[3].x, quad[2].y-quad[3].y);
-    const hLeft = Math.hypot(quad[3].x-quad[0].x, quad[3].y-quad[0].y);
-    const hRight= Math.hypot(quad[2].x-quad[1].x, quad[2].y-quad[1].y);
-    const dstW = Math.round(Math.max(wTop, wBot));
-    const dstH = Math.round(Math.max(hLeft, hRight));
-    const dstCanvas = document.createElement('canvas'); dstCanvas.width = dstW; dstCanvas.height = dstH;
+    try {
+      // Calculate dimensions based on quad edges
+      const wTop = Math.hypot(quad[1].x-quad[0].x, quad[1].y-quad[0].y);
+      const wBot = Math.hypot(quad[2].x-quad[3].x, quad[2].y-quad[3].y);
+      const hLeft = Math.hypot(quad[3].x-quad[0].x, quad[3].y-quad[0].y);
+      const hRight= Math.hypot(quad[2].x-quad[1].x, quad[2].y-quad[1].y);
+      const dstW = Math.round(Math.max(wTop, wBot));
+      const dstH = Math.round(Math.max(hLeft, hRight));
+      
+      // Validate dimensions
+      if (dstW <= 0 || dstH <= 0 || dstW > 10000 || dstH > 10000) {
+        console.warn('Invalid crop dimensions, using full image');
+        croppedCanvas = srcCanvas;
+      } else {
+        const dstCanvas = document.createElement('canvas'); 
+        dstCanvas.width = dstW; 
+        dstCanvas.height = dstH;
 
-    const srcMat = cv.imread(srcCanvas), dstMat = new cv.Mat();
-    const srcPts = cv.matFromArray(4,1,cv.CV_32FC2,[ quad[0].x,quad[0].y, quad[1].x,quad[1].y, quad[2].x,quad[2].y, quad[3].x,quad[3].y ]);
-    const dstPts = cv.matFromArray(4,1,cv.CV_32FC2,[ 0,0, dstW,0, dstW,dstH, 0,dstH ]);
-    const M = cv.getPerspectiveTransform(srcPts, dstPts);
-    cv.warpPerspective(srcMat, dstMat, M, new cv.Size(dstW, dstH));
-    cv.imshow(dstCanvas, dstMat);
-    srcMat.delete(); dstMat.delete(); srcPts.delete(); dstPts.delete(); M.delete();
-    croppedCanvas = dstCanvas;
+        const srcMat = cv.imread(srcCanvas), dstMat = new cv.Mat();
+        
+        // Ensure quad points are ordered: TL, TR, BR, BL
+        const srcPts = cv.matFromArray(4,1,cv.CV_32FC2,[
+          quad[0].x, quad[0].y,  // Top-left
+          quad[1].x, quad[1].y,  // Top-right
+          quad[2].x, quad[2].y,  // Bottom-right
+          quad[3].x, quad[3].y   // Bottom-left
+        ]);
+        const dstPts = cv.matFromArray(4,1,cv.CV_32FC2,[
+          0, 0,           // Top-left
+          dstW, 0,        // Top-right
+          dstW, dstH,     // Bottom-right
+          0, dstH         // Bottom-left
+        ]);
+        
+        const M = cv.getPerspectiveTransform(srcPts, dstPts);
+        cv.warpPerspective(srcMat, dstMat, M, new cv.Size(dstW, dstH), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar());
+        cv.imshow(dstCanvas, dstMat);
+        
+        srcMat.delete(); dstMat.delete(); srcPts.delete(); dstPts.delete(); M.delete();
+        croppedCanvas = dstCanvas;
+      }
+    } catch (e) {
+      console.error('Perspective transform failed:', e);
+      croppedCanvas = srcCanvas;
+    }
   }
 
   if(els.optHiRes && !els.optHiRes.checked){
