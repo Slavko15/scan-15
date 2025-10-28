@@ -2,289 +2,629 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no,maximum-scale=1" />
-  <title>Receipt Scanner</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Explorer Profile Wireframes</title>
   <link rel="stylesheet" href="styles.css" />
-  <meta name="theme-color" content="#111" />
-  
-  <!-- iOS Safari specific meta tags for camera access -->
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  
-  <!-- Permissions Policy to allow camera access -->
-  <meta http-equiv="Permissions-Policy" content="camera=*, microphone=()" />
 </head>
 <body>
-
-  <!-- OpenCV loader overlay -->
-<div id="libLoader" class="loader-overlay" aria-live="polite">
-  <div class="loader-card">
-    <div class="spinner"></div>
-    <div class="loader-text">
-      <div id="libStatus">Loading OpenCV…</div>
-      <small id="libHint">First load can take 5–15s on mobile.</small>
-    </div>
-  </div>
-</div>
-  
-  <div id="app">
-    <!-- SCREEN 1: Capture Mode (Main Stage) -->
-    <section id="captureScreen" class="screen active">
-      <header class="topbar">
-        <div class="title">Scanner</div>
-        <div id="status" class="status">Loading…</div>
-      </header>
-
-      <!-- Video stream - iOS Safari requires specific attributes for camera -->
-      <video id="cam" autoplay playsinline muted webkit-playsinline="true"></video>
-      <!-- Overlay for guidance -->
-      <canvas id="overlay"></canvas>
-
-      <!-- Guidance callout -->
-      <div id="callout" class="callout" hidden>
-        <span id="calloutText">Hold steady…</span>
+  <div class="app-shell">
+    <header class="global-header">
+      <div class="header-left">
+        <div class="brand">Explorer</div>
+        <nav class="header-nav" aria-label="Global">
+          <a class="nav-link" href="#bookings">Profile</a>
+          <span class="divider" aria-hidden="true">/</span>
+          <a class="nav-link" href="#bookings">My Bookings</a>
+        </nav>
       </div>
-
-      <!-- Flash effect -->
-      <div id="flash" class="flash" hidden></div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnCapture" class="btn-fab primary" aria-label="Capture">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10"/>
-            <circle cx="12" cy="12" r="3"/>
-          </svg>
-        </button>
+      <div class="header-center">
+        <form class="header-search" role="search">
+          <label class="sr-only" for="global-search">Search Explorer</label>
+          <input id="global-search" type="search" placeholder="Search clients, businesses, services" />
+        </form>
+        <button type="button" class="header-filter">Filters</button>
       </div>
-      
-      <div class="floating-secondary">
-        <button id="btnTorch" class="btn-icon" aria-label="Toggle Torch">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M9 2h6l3 7H6l3-7z"/>
-            <path d="M12 9v13"/>
-            <circle cx="12" cy="17" r="3"/>
-          </svg>
-        </button>
-        <button id="btnSettings" class="btn-icon" aria-label="Settings">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M12 1v6m0 6v10M4.22 4.22l4.24 4.24m5.08 5.08l4.24 4.24M1 12h6m6 0h10M4.22 19.78l4.24-4.24m5.08-5.08l4.24-4.24"/>
-          </svg>
-        </button>
-      </div>
-    </section>
-
-    <!-- SCREEN 2: Preview Mode -->
-    <section id="previewScreen" class="screen">
-      <header class="topbar">
-        <div class="title">Preview</div>
-        <div id="previewStatus" class="status"></div>
-      </header>
-
-      <!-- Preview canvas centered -->
-      <div class="preview-container">
-        <canvas id="preview"></canvas>
-      </div>
-
-      <!-- Floating filter controls -->
-      <div class="filters">
-        <div class="filter-dropdown">
-          <button id="btnFilter" class="btn small primary">Filter: Grayscale ▾</button>
-          <div id="filterMenu" class="dropdown-menu" hidden>
-            <button id="fOriginal" class="dropdown-item">Original</button>
-            <button id="fGray" class="dropdown-item active">Whiteboard</button>
-            <button id="fBinarize" class="dropdown-item">B&W</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnRetake" class="btn-secondary" aria-label="Retake">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
-            <path d="M21 3v5h-5"/>
-          </svg>
-          Retake
-        </button>
-        <button id="btnEdit" class="btn-secondary" aria-label="Edit">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-          </svg>
-          Edit
-        </button>
-        <button id="btnOcr" class="btn-secondary" aria-label="OCR">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-            <polyline points="14 2 14 8 20 8"/>
-            <line x1="9" y1="13" x2="15" y2="13"/>
-            <line x1="9" y1="17" x2="15" y2="17"/>
-          </svg>
-          OCR
-        </button>
-        <button id="btnSave" class="btn-primary" aria-label="Save">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-            <polyline points="17 21 17 13 7 13 7 21"/>
-            <polyline points="7 3 7 8 15 8"/>
-          </svg>
-          Save
-        </button>
-      </div>
-    </section>
-
-    <!-- SCREEN 3: Edit Mode -->
-    <section id="editScreen" class="screen">
-      <header class="topbar">
-        <div class="title">Edit Document</div>
-        <div id="editStatus" class="status">Drag corners to adjust</div>
-      </header>
-
-      <!-- Frozen frame for editing -->
-      <canvas id="editFrame"></canvas>
-      <!-- Overlay for corner manipulation -->
-      <canvas id="editOverlay"></canvas>
-
-      <!-- Edit mode callout -->
-      <div id="editCallout" class="callout edit-hint" hidden>
-        <span id="editCalloutText">Drag corners or edges to adjust document</span>
-      </div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnCancelEdit" class="btn-secondary" aria-label="Cancel">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"/>
-            <line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-          Cancel
-        </button>
-        <button id="btnApplyEdit" class="btn-primary" aria-label="Apply">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="20 6 9 17 4 12"/>
-          </svg>
-          Apply
-        </button>
-      </div>
-    </section>
-
-    <!-- SCREEN 4: OCR View -->
-    <section id="ocrScreen" class="screen">
-      <header class="topbar">
-        <button id="btnBackFromOcr" class="btn-back" aria-label="Back to Preview">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="19" y1="12" x2="5" y2="12"/>
-            <polyline points="12 19 5 12 12 5"/>
-          </svg>
-        </button>
-        <div class="title">Text Recognition</div>
-        <div id="ocrStatus" class="status"></div>
-      </header>
-
-      <div class="ocr-content">
-        <textarea id="ocrText" placeholder="Recognized text will appear here…" spellcheck="false"></textarea>
-      </div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnCopyOcr" class="btn-secondary" aria-label="Copy Text">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-          </svg>
-          Copy
-        </button>
-        <button id="btnShareOcr" class="btn-primary" aria-label="Share Text">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="18" cy="5" r="3"/>
-            <circle cx="6" cy="12" r="3"/>
-            <circle cx="18" cy="19" r="3"/>
-            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
-            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
-          </svg>
-          Share
-        </button>
-      </div>
-    </section>
-
-    <!-- Settings Modal (overlay for Capture screen) -->
-    <div id="settingsModal" class="modal" hidden>
-      <div class="modal-content">
-        <div class="modal-header">
-          <h2>Settings</h2>
-          <button id="btnCloseSettings" class="btn-close" aria-label="Close">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/>
-              <line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
+      <div class="header-right">
+        <button type="button" class="header-action">Alerts</button>
+        <div class="avatar-menu open">
+          <button type="button" class="avatar-trigger" aria-haspopup="true" aria-expanded="true">
+            <span class="avatar-initials">AR</span>
+            <span class="avatar-label">Profile</span>
           </button>
-        </div>
-        <div class="modal-body">
-          <div class="setting-group">
-            <label>
-              <input id="optAuto" type="checkbox" />
-              <span>Auto-capture when stable</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optFocus" type="checkbox" checked />
-              <span>Continuous auto-focus</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optEnhance" type="checkbox" />
-              <span>Auto-enhance images</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optShadow" type="checkbox" />
-              <span>Remove shadows</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optHiRes" type="checkbox" checked />
-              <span>High resolution output</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optSR" type="checkbox" />
-              <span>Super-resolution (2x)</span>
-            </label>
+          <div class="dropdown" role="menu">
+            <div class="dropdown-header">
+              <div class="user-name">Ariana Rivers</div>
+              <div class="user-email">arivers@explorer.com</div>
+            </div>
+            <a class="dropdown-item" href="#account" role="menuitem">My Account</a>
+            <a class="dropdown-item" href="#wallet" role="menuitem">Wallet</a>
+            <a class="dropdown-item" href="#wallet" role="menuitem">Passes &amp; Memberships</a>
+            <a class="dropdown-item" href="#saved" role="menuitem">Saved</a>
+            <a class="dropdown-item" href="#settings" role="menuitem">Settings</a>
+            <a class="dropdown-item" href="#settings" role="menuitem">Help &amp; Support</a>
+            <a class="dropdown-item" href="#" role="menuitem">Sign Out</a>
+            <div class="dropdown-footer">
+              <button type="button">Switch Account</button>
+            </div>
           </div>
         </div>
       </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="Profile overview">
+        <section class="profile-summary">
+          <div class="profile-avatar">AR</div>
+          <div class="profile-details">
+            <h1>Ariana Rivers</h1>
+            <p>Enterprise Client Manager</p>
+            <p class="muted">Member since 2021</p>
+          </div>
+        </section>
+        <nav class="sidebar-nav" aria-label="Profile sections">
+          <a class="sidebar-link active" href="#bookings">My Bookings</a>
+          <a class="sidebar-link" href="#account">My Account</a>
+          <a class="sidebar-link" href="#wallet">Wallet</a>
+          <a class="sidebar-link" href="#saved">Saved</a>
+          <a class="sidebar-link" href="#settings">Settings</a>
+        </nav>
+        <section class="sidebar-card">
+          <h2>Upcoming task</h2>
+          <p>Review membership renewals and confirm payment sources before Friday.</p>
+        </section>
+      </aside>
+
+      <main class="content" tabindex="-1">
+        <section class="page" id="bookings" aria-labelledby="bookings-title">
+          <header class="page-header">
+            <div>
+              <p class="breadcrumb">Profile &gt; My Bookings</p>
+              <h2 id="bookings-title">My Bookings</h2>
+              <p class="page-description">Monitor and adjust service reservations across all partner businesses.</p>
+            </div>
+            <div class="page-meta">
+              <span>Last synced · Today 10:24</span>
+            </div>
+          </header>
+
+          <div class="tab-bar" role="tablist" aria-label="Bookings">
+            <button class="tab active" role="tab" aria-selected="true">Upcoming</button>
+            <button class="tab" role="tab" aria-selected="false">Past</button>
+          </div>
+
+          <div class="page-grid">
+            <div class="column col-span-8">
+              <form class="inline-filters" role="search">
+                <label class="sr-only" for="booking-search">Search bookings</label>
+                <input id="booking-search" type="search" placeholder="Search by service, business, or provider" />
+                <button type="button" class="ghost">Advanced filters</button>
+              </form>
+
+              <div class="card-list" aria-label="Upcoming bookings">
+                <article class="list-card">
+                  <div class="card-main">
+                    <div class="card-meta">
+                      <span class="meta">Mar 18 · 10:00 AM</span>
+                      <span class="status">Confirmed</span>
+                    </div>
+                    <h3>Workspace Strategy Session</h3>
+                    <p>Northshore Collective · Seattle, WA</p>
+                    <p class="muted">Provider: Jonas Keller</p>
+                  </div>
+                  <div class="card-actions">
+                    <button type="button">View details</button>
+                    <button type="button">Reschedule</button>
+                    <button type="button">Cancel</button>
+                    <button type="button">Add to calendar</button>
+                    <button type="button">Join session</button>
+                  </div>
+                </article>
+
+                <article class="list-card">
+                  <div class="card-main">
+                    <div class="card-meta">
+                      <span class="meta">Mar 24 · 2:00 PM</span>
+                      <span class="status outline">Pending</span>
+                    </div>
+                    <h3>Onsite Wellness Workshop</h3>
+                    <p>CoreBody Labs · Portland, OR</p>
+                    <p class="muted">Provider: Mara L.</p>
+                  </div>
+                  <div class="card-actions">
+                    <button type="button">View details</button>
+                    <button type="button">Confirm attendance</button>
+                    <button type="button">Message host</button>
+                  </div>
+                </article>
+
+                <article class="list-card">
+                  <div class="card-main">
+                    <div class="card-meta">
+                      <span class="meta">Apr 02 · 9:30 AM</span>
+                      <span class="status">Confirmed</span>
+                    </div>
+                    <h3>Leadership Coaching Session</h3>
+                    <p>Summit Partners · Virtual</p>
+                    <p class="muted">Provider: Priya Chen</p>
+                  </div>
+                  <div class="card-actions">
+                    <button type="button">View details</button>
+                    <button type="button">Share brief</button>
+                    <button type="button">Cancel</button>
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            <aside class="column col-span-4 filter-panel" aria-label="Filters">
+              <h3>Refine results</h3>
+              <div class="filter-group">
+                <label>Date range</label>
+                <div class="input-row">
+                  <input type="text" placeholder="Start" />
+                  <input type="text" placeholder="End" />
+                </div>
+              </div>
+              <div class="filter-group">
+                <label>Business</label>
+                <input type="text" placeholder="Select" />
+              </div>
+              <div class="filter-group">
+                <label>Service type</label>
+                <input type="text" placeholder="Select" />
+              </div>
+              <div class="filter-group">
+                <label>Status</label>
+                <div class="chip-row">
+                  <button type="button" class="chip active">Confirmed</button>
+                  <button type="button" class="chip">Pending</button>
+                  <button type="button" class="chip">Cancelled</button>
+                </div>
+              </div>
+              <div class="filter-group">
+                <label>Location</label>
+                <input type="text" placeholder="City or region" />
+              </div>
+              <button type="button" class="ghost full">Apply filters</button>
+            </aside>
+          </div>
+
+          <div class="detail-panel" aria-label="Booking detail preview">
+            <header>
+              <h3>Booking details</h3>
+              <button type="button">Close</button>
+            </header>
+            <div class="detail-body">
+              <p><strong>Workspace Strategy Session</strong></p>
+              <p>Date: Mar 18, 2024 · 10:00 AM</p>
+              <p>Attendees: Ariana Rivers, 3 guests</p>
+              <p>Location: Northshore Collective, Seattle</p>
+              <p>Preparation checklist:</p>
+              <ul>
+                <li>Upload attendee roster</li>
+                <li>Confirm tech requirements</li>
+                <li>Send agenda to provider</li>
+              </ul>
+              <div class="detail-actions">
+                <button type="button">Resend confirmation</button>
+                <button type="button">Download receipt</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="account" aria-labelledby="account-title">
+          <header class="page-header">
+            <div>
+              <p class="breadcrumb">Profile &gt; My Account</p>
+              <h2 id="account-title">My Account</h2>
+              <p class="page-description">Update personal details, security, and connected business profiles.</p>
+            </div>
+          </header>
+
+          <div class="page-grid">
+            <nav class="column col-span-3 section-nav" aria-label="Account navigation">
+              <button class="section-link active">Profile Info</button>
+              <button class="section-link">Security</button>
+              <button class="section-link">Businesses</button>
+              <button class="section-link">Privacy</button>
+            </nav>
+
+            <div class="column col-span-9 stack">
+              <section class="panel">
+                <h3>Profile information</h3>
+                <div class="form-grid">
+                  <label>Full name<input type="text" placeholder="Ariana Rivers" /></label>
+                  <label>Email<input type="email" placeholder="arivers@explorer.com" /></label>
+                  <label>Phone<input type="tel" placeholder="(555) 018-3492" /></label>
+                  <label>Job title<input type="text" placeholder="Client Manager" /></label>
+                  <label>Address<input type="text" placeholder="Add business address" /></label>
+                  <label>Photo<input type="text" placeholder="Upload" /></label>
+                </div>
+              </section>
+
+              <section class="panel">
+                <h3>Account security</h3>
+                <div class="stack">
+                  <div class="row">
+                    <div>
+                      <p>Password</p>
+                      <p class="muted">Last updated 90 days ago</p>
+                    </div>
+                    <button type="button">Change</button>
+                  </div>
+                  <div class="row">
+                    <div>
+                      <p>Two-factor authentication</p>
+                      <p class="muted">Authenticator app connected</p>
+                    </div>
+                    <button type="button">Manage</button>
+                  </div>
+                  <div class="row">
+                    <div>
+                      <p>Social sign-in</p>
+                      <p class="muted">Linked: Explorer SSO, Google</p>
+                    </div>
+                    <button type="button">Edit</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <h3>Business profiles</h3>
+                <div class="list-group">
+                  <div class="list-row">
+                    <div>
+                      <strong>Northshore Collective</strong>
+                      <p class="muted">Active partner · Last activity 2d ago</p>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button">Open in CWA</button>
+                      <button type="button">Share access</button>
+                    </div>
+                  </div>
+                  <div class="list-row">
+                    <div>
+                      <strong>Summit Partners</strong>
+                      <p class="muted">Pending onboarding</p>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button">Open in CWA</button>
+                      <button type="button">Send reminder</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <h3>Privacy controls</h3>
+                <div class="toggle-list">
+                  <div class="toggle-row">
+                    <span>Share booking history with partners</span>
+                    <label class="toggle">
+                      <input type="checkbox" checked />
+                      <span class="slider" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Allow promotional outreach</span>
+                    <label class="toggle">
+                      <input type="checkbox" />
+                      <span class="slider" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Display availability to network</span>
+                    <label class="toggle">
+                      <input type="checkbox" checked />
+                      <span class="slider" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section class="page" id="wallet" aria-labelledby="wallet-title">
+          <header class="page-header">
+            <div>
+              <p class="breadcrumb">Profile &gt; Wallet</p>
+              <h2 id="wallet-title">Wallet</h2>
+              <p class="page-description">Track payment methods, transactions, and memberships across businesses.</p>
+            </div>
+          </header>
+
+          <div class="tab-bar" role="tablist" aria-label="Wallet">
+            <button class="tab active" role="tab" aria-selected="true">Payment Methods</button>
+            <button class="tab" role="tab" aria-selected="false">Transactions</button>
+            <button class="tab" role="tab" aria-selected="false">Passes &amp; Memberships</button>
+          </div>
+
+          <section class="panel stack">
+            <h3>Payment methods</h3>
+            <div class="card-grid">
+              <article class="card-tile">
+                <p>Corporate Card •••• 4821</p>
+                <p class="muted">Primary · Expires 05/26</p>
+                <div class="tile-actions">
+                  <button type="button">Edit</button>
+                  <button type="button">Remove</button>
+                </div>
+              </article>
+              <article class="card-tile">
+                <p>Virtual Card •••• 1094</p>
+                <p class="muted">For online bookings</p>
+                <div class="tile-actions">
+                  <button type="button">Edit</button>
+                  <button type="button">Remove</button>
+                </div>
+              </article>
+              <article class="card-tile add">
+                <p>Add new payment method</p>
+                <button type="button">+ Add</button>
+              </article>
+            </div>
+          </section>
+
+          <section class="panel stack">
+            <h3>Transactions</h3>
+            <div class="table" role="table" aria-label="Transaction history">
+              <div class="table-row header" role="row">
+                <span role="columnheader">Date</span>
+                <span role="columnheader">Business</span>
+                <span role="columnheader">Service</span>
+                <span role="columnheader">Amount</span>
+                <span role="columnheader">Status</span>
+              </div>
+              <div class="table-row" role="row">
+                <span role="cell">Mar 01</span>
+                <span role="cell">Northshore Collective</span>
+                <span role="cell">Workspace Strategy</span>
+                <span role="cell">$1,250</span>
+                <span role="cell">Paid</span>
+              </div>
+              <div class="table-row" role="row">
+                <span role="cell">Feb 22</span>
+                <span role="cell">CoreBody Labs</span>
+                <span role="cell">Wellness Workshop</span>
+                <span role="cell">$680</span>
+                <span role="cell">Pending</span>
+              </div>
+              <div class="table-row" role="row">
+                <span role="cell">Feb 10</span>
+                <span role="cell">Summit Partners</span>
+                <span role="cell">Coaching Session</span>
+                <span role="cell">$420</span>
+                <span role="cell">Paid</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel stack">
+            <h3>Passes &amp; memberships</h3>
+            <div class="list-card compact">
+              <div class="card-main">
+                <h4>Global Workspace Pass</h4>
+                <p class="muted">Usage: 12 of 20 visits · Expires Jun 30</p>
+              </div>
+              <div class="card-actions">
+                <button type="button">Renew</button>
+                <button type="button">Upgrade</button>
+              </div>
+            </div>
+            <div class="list-card compact">
+              <div class="card-main">
+                <h4>Wellness Collective Membership</h4>
+                <p class="muted">Usage: 4 of 6 sessions · Expires Apr 12</p>
+              </div>
+              <div class="card-actions">
+                <button type="button">Cancel</button>
+                <button type="button">Share access</button>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <section class="page" id="saved" aria-labelledby="saved-title">
+          <header class="page-header">
+            <div>
+              <p class="breadcrumb">Profile &gt; Saved</p>
+              <h2 id="saved-title">Saved</h2>
+              <p class="page-description">Keep favorite businesses and services accessible for rapid booking.</p>
+            </div>
+          </header>
+
+          <div class="tab-bar" role="tablist" aria-label="Saved content">
+            <button class="tab active" role="tab" aria-selected="true">Saved Businesses</button>
+            <button class="tab" role="tab" aria-selected="false">Saved Services &amp; Classes</button>
+          </div>
+
+          <div class="card-grid">
+            <article class="card-tile">
+              <p><strong>Northshore Collective</strong></p>
+              <p class="muted">Flexible workspaces · Seattle</p>
+              <button type="button">Quick book</button>
+            </article>
+            <article class="card-tile">
+              <p><strong>CoreBody Labs</strong></p>
+              <p class="muted">Wellness studio · Portland</p>
+              <button type="button">Quick book</button>
+            </article>
+            <article class="card-tile">
+              <p><strong>Summit Partners</strong></p>
+              <p class="muted">Leadership coaching · Virtual</p>
+              <button type="button">Quick book</button>
+            </article>
+            <article class="card-tile">
+              <p><strong>Elevate Fitness</strong></p>
+              <p class="muted">Corporate training · Denver</p>
+              <button type="button">Quick book</button>
+            </article>
+          </div>
+        </section>
+
+        <section class="page" id="settings" aria-labelledby="settings-title">
+          <header class="page-header">
+            <div>
+              <p class="breadcrumb">Profile &gt; Settings</p>
+              <h2 id="settings-title">Settings</h2>
+              <p class="page-description">Adjust notifications, preferences, and access support options.</p>
+            </div>
+          </header>
+
+          <div class="page-grid">
+            <nav class="column col-span-3 section-nav" aria-label="Settings navigation">
+              <button class="section-link active">Notifications</button>
+              <button class="section-link">Preferences</button>
+              <button class="section-link">Help</button>
+              <button class="section-link">Legal</button>
+            </nav>
+
+            <div class="column col-span-9 stack">
+              <section class="panel">
+                <h3>Notification channels</h3>
+                <div class="toggle-list">
+                  <div class="toggle-row">
+                    <span>Push notifications</span>
+                    <label class="toggle">
+                      <input type="checkbox" checked />
+                      <span class="slider" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>Email updates</span>
+                    <label class="toggle">
+                      <input type="checkbox" checked />
+                      <span class="slider" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                  <div class="toggle-row">
+                    <span>SMS alerts</span>
+                    <label class="toggle">
+                      <input type="checkbox" />
+                      <span class="slider" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <h3>Regional preferences</h3>
+                <div class="form-grid">
+                  <label>Language
+                    <input type="text" placeholder="English (US)" />
+                  </label>
+                  <label>Time zone
+                    <input type="text" placeholder="Pacific Time (PT)" />
+                  </label>
+                  <label>Currency
+                    <input type="text" placeholder="USD" />
+                  </label>
+                </div>
+              </section>
+
+              <section class="panel">
+                <h3>Support &amp; legal</h3>
+                <div class="list-group">
+                  <div class="list-row">
+                    <div>
+                      <strong>Help center</strong>
+                      <p class="muted">Find guides and troubleshooting steps</p>
+                    </div>
+                    <button type="button">Open</button>
+                  </div>
+                  <div class="list-row">
+                    <div>
+                      <strong>Contact support</strong>
+                      <p class="muted">Schedule a call or send a message</p>
+                    </div>
+                    <button type="button">Contact</button>
+                  </div>
+                  <div class="list-row">
+                    <div>
+                      <strong>Legal resources</strong>
+                      <p class="muted">Privacy policy · Terms · DPA</p>
+                    </div>
+                    <button type="button">View</button>
+                  </div>
+                </div>
+              </section>
+
+              <footer class="panel footer-actions">
+                <button type="button">Save changes</button>
+                <button type="button" class="ghost">Sign out</button>
+              </footer>
+            </div>
+          </div>
+        </section>
+
+        <section class="page components" id="components" aria-labelledby="components-title">
+          <header class="page-header">
+            <div>
+              <h2 id="components-title">Component library</h2>
+              <p class="page-description">Reusable wireframe elements shared across Explorer profile pages.</p>
+            </div>
+          </header>
+          <div class="component-grid">
+            <div class="component-card">
+              <h3>Header &amp; avatar dropdown</h3>
+              <div class="component-preview header-preview">
+                <div class="mini-header">Explorer · Search · Avatar</div>
+                <div class="mini-dropdown">Menu list · Hover states</div>
+              </div>
+            </div>
+            <div class="component-card">
+              <h3>Sidebar navigation</h3>
+              <div class="component-preview">
+                <div class="mini-sidebar">
+                  <span>Profile summary</span>
+                  <span>Nav link</span>
+                  <span>Active link</span>
+                </div>
+              </div>
+            </div>
+            <div class="component-card">
+              <h3>Tab bar</h3>
+              <div class="component-preview tabs-preview">
+                <span class="mini-tab active">Active tab</span>
+                <span class="mini-tab">Secondary tab</span>
+              </div>
+            </div>
+            <div class="component-card">
+              <h3>List card</h3>
+              <div class="component-preview">
+                <div class="mini-card">
+                  <span>Title &amp; metadata</span>
+                  <span>Actions →</span>
+                </div>
+              </div>
+            </div>
+            <div class="component-card">
+              <h3>Table row</h3>
+              <div class="component-preview table-preview">
+                <div class="mini-table">
+                  <span>Date</span>
+                  <span>Business</span>
+                  <span>Service</span>
+                  <span>Amount</span>
+                  <span>Status</span>
+                </div>
+              </div>
+            </div>
+            <div class="component-card">
+              <h3>Toggle</h3>
+              <div class="component-preview toggle-preview">
+                <div class="mini-toggle">
+                  <span>Label</span>
+                  <span class="switch"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
     </div>
   </div>
-
-<script>
-  window.Module = {
-    locateFile: (p) => p, // CDN serves both js & wasm from same path
-    onRuntimeInitialized(){ window.__cvReady = true; }
-  };
-</script>
-<script src="https://docs.opencv.org/4.x/opencv.js"></script>
-
-  <!-- Tesseract.js -->
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-
-  <!-- Optional: TensorFlow.js if you want ESRGAN super-resolution -->
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.14.0/dist/tf.min.js"></script>
-  <script>
-    // Set your ESRGAN model path (leave empty string to disable SR automatically)
-    // Put your TFJS model in ./models/esrgan2x/model.json or update the path below.
-    window.ESRGAN_MODEL_URL = "./models/esrgan2x/model.json";
-  </script>
-
-  <!-- ====== App (ES modules) ====== -->
-  <script type="module" src="js/utils.js"></script>
-  <script type="module" src="js/detector.js"></script>
-  <script type="module" src="js/main.js"></script>
 </body>
 </html>
