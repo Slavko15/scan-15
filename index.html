@@ -2,289 +2,107 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no,maximum-scale=1" />
-  <title>Receipt Scanner</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Profile Dashboard Wireframe</title>
   <link rel="stylesheet" href="styles.css" />
-  <meta name="theme-color" content="#111" />
-  
-  <!-- iOS Safari specific meta tags for camera access -->
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  
-  <!-- Permissions Policy to allow camera access -->
-  <meta http-equiv="Permissions-Policy" content="camera=*, microphone=()" />
 </head>
 <body>
+  <div class="app-shell">
+    <header class="global-header">
+      <div class="brand">Staycation</div>
+      <form class="search" role="search">
+        <label for="global-search" class="sr-only">Search</label>
+        <input id="global-search" type="search" placeholder="Search" />
+      </form>
+      <div class="header-actions">
+        <button type="button" class="filter-btn">Filters</button>
+        <button type="button" class="icon-btn" aria-label="Notifications">
+          <span class="icon">⦿</span>
+        </button>
+        <button type="button" class="avatar-btn" aria-label="Open profile menu">
+          <span class="avatar">AR</span>
+        </button>
+      </div>
+    </header>
 
-  <!-- OpenCV loader overlay -->
-<div id="libLoader" class="loader-overlay" aria-live="polite">
-  <div class="loader-card">
-    <div class="spinner"></div>
-    <div class="loader-text">
-      <div id="libStatus">Loading OpenCV…</div>
-      <small id="libHint">First load can take 5–15s on mobile.</small>
+    <div class="layout">
+      <aside class="sidebar">
+        <section class="profile-summary">
+          <div class="profile-avatar">AR</div>
+          <div class="profile-details">
+            <h1>Ariana Rivers</h1>
+            <p>Member since 2021</p>
+            <div class="status">Gold tier</div>
+          </div>
+        </section>
+
+        <nav class="main-nav" aria-label="Profile navigation">
+          <a class="nav-item active" href="#">My Bookings</a>
+          <a class="nav-item" href="#">Wallet</a>
+          <a class="nav-item" href="#">Preferences</a>
+          <a class="nav-item" href="#">Saved Places</a>
+          <a class="nav-item" href="#">Account Settings</a>
+          <a class="nav-item" href="#">Support</a>
+        </nav>
+      </aside>
+
+      <main class="main-content" aria-labelledby="page-title">
+        <header class="page-header">
+          <div class="page-title-group">
+            <h2 id="page-title">My Bookings</h2>
+            <p class="page-description">Manage upcoming stays, review past trips, and keep track of pending actions.</p>
+          </div>
+          <div class="page-meta">
+            <span class="meta-label">Last synced</span>
+            <span class="meta-value">Today · 10:24 AM</span>
+          </div>
+        </header>
+
+        <nav class="subnav" aria-label="Booking filters">
+          <button type="button" class="subnav-item active">Upcoming</button>
+          <button type="button" class="subnav-item">Past</button>
+          <button type="button" class="subnav-item">Cancelled</button>
+        </nav>
+
+        <section class="card-list" aria-label="Upcoming bookings">
+          <article class="card">
+            <div class="card-body">
+              <h3 class="card-title">Seaside Loft · Barcelona</h3>
+              <p class="card-detail">Check-in: Mar 18 — Check-out: Mar 22</p>
+              <p class="card-secondary">2 guests · Confirmation #483729</p>
+            </div>
+            <div class="card-actions">
+              <button type="button" class="link">View details</button>
+              <button type="button" class="link">Modify</button>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-body">
+              <h3 class="card-title">Mountain Retreat · Aspen</h3>
+              <p class="card-detail">Check-in: Apr 02 — Check-out: Apr 06</p>
+              <p class="card-secondary">4 guests · Confirmation #481965</p>
+            </div>
+            <div class="card-actions">
+              <button type="button" class="link">View details</button>
+              <button type="button" class="link">Check-in guide</button>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-body">
+              <h3 class="card-title">Urban Studio · Tokyo</h3>
+              <p class="card-detail">Check-in: May 12 — Check-out: May 16</p>
+              <p class="card-secondary">1 guest · Confirmation #479302</p>
+            </div>
+            <div class="card-actions">
+              <button type="button" class="link">View details</button>
+              <button type="button" class="link">Share itinerary</button>
+            </div>
+          </article>
+        </section>
+      </main>
     </div>
   </div>
-</div>
-  
-  <div id="app">
-    <!-- SCREEN 1: Capture Mode (Main Stage) -->
-    <section id="captureScreen" class="screen active">
-      <header class="topbar">
-        <div class="title">Scanner</div>
-        <div id="status" class="status">Loading…</div>
-      </header>
-
-      <!-- Video stream - iOS Safari requires specific attributes for camera -->
-      <video id="cam" autoplay playsinline muted webkit-playsinline="true"></video>
-      <!-- Overlay for guidance -->
-      <canvas id="overlay"></canvas>
-
-      <!-- Guidance callout -->
-      <div id="callout" class="callout" hidden>
-        <span id="calloutText">Hold steady…</span>
-      </div>
-
-      <!-- Flash effect -->
-      <div id="flash" class="flash" hidden></div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnCapture" class="btn-fab primary" aria-label="Capture">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10"/>
-            <circle cx="12" cy="12" r="3"/>
-          </svg>
-        </button>
-      </div>
-      
-      <div class="floating-secondary">
-        <button id="btnTorch" class="btn-icon" aria-label="Toggle Torch">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M9 2h6l3 7H6l3-7z"/>
-            <path d="M12 9v13"/>
-            <circle cx="12" cy="17" r="3"/>
-          </svg>
-        </button>
-        <button id="btnSettings" class="btn-icon" aria-label="Settings">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M12 1v6m0 6v10M4.22 4.22l4.24 4.24m5.08 5.08l4.24 4.24M1 12h6m6 0h10M4.22 19.78l4.24-4.24m5.08-5.08l4.24-4.24"/>
-          </svg>
-        </button>
-      </div>
-    </section>
-
-    <!-- SCREEN 2: Preview Mode -->
-    <section id="previewScreen" class="screen">
-      <header class="topbar">
-        <div class="title">Preview</div>
-        <div id="previewStatus" class="status"></div>
-      </header>
-
-      <!-- Preview canvas centered -->
-      <div class="preview-container">
-        <canvas id="preview"></canvas>
-      </div>
-
-      <!-- Floating filter controls -->
-      <div class="filters">
-        <div class="filter-dropdown">
-          <button id="btnFilter" class="btn small primary">Filter: Grayscale ▾</button>
-          <div id="filterMenu" class="dropdown-menu" hidden>
-            <button id="fOriginal" class="dropdown-item">Original</button>
-            <button id="fGray" class="dropdown-item active">Whiteboard</button>
-            <button id="fBinarize" class="dropdown-item">B&W</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnRetake" class="btn-secondary" aria-label="Retake">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/>
-            <path d="M21 3v5h-5"/>
-          </svg>
-          Retake
-        </button>
-        <button id="btnEdit" class="btn-secondary" aria-label="Edit">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-          </svg>
-          Edit
-        </button>
-        <button id="btnOcr" class="btn-secondary" aria-label="OCR">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-            <polyline points="14 2 14 8 20 8"/>
-            <line x1="9" y1="13" x2="15" y2="13"/>
-            <line x1="9" y1="17" x2="15" y2="17"/>
-          </svg>
-          OCR
-        </button>
-        <button id="btnSave" class="btn-primary" aria-label="Save">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-            <polyline points="17 21 17 13 7 13 7 21"/>
-            <polyline points="7 3 7 8 15 8"/>
-          </svg>
-          Save
-        </button>
-      </div>
-    </section>
-
-    <!-- SCREEN 3: Edit Mode -->
-    <section id="editScreen" class="screen">
-      <header class="topbar">
-        <div class="title">Edit Document</div>
-        <div id="editStatus" class="status">Drag corners to adjust</div>
-      </header>
-
-      <!-- Frozen frame for editing -->
-      <canvas id="editFrame"></canvas>
-      <!-- Overlay for corner manipulation -->
-      <canvas id="editOverlay"></canvas>
-
-      <!-- Edit mode callout -->
-      <div id="editCallout" class="callout edit-hint" hidden>
-        <span id="editCalloutText">Drag corners or edges to adjust document</span>
-      </div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnCancelEdit" class="btn-secondary" aria-label="Cancel">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"/>
-            <line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-          Cancel
-        </button>
-        <button id="btnApplyEdit" class="btn-primary" aria-label="Apply">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="20 6 9 17 4 12"/>
-          </svg>
-          Apply
-        </button>
-      </div>
-    </section>
-
-    <!-- SCREEN 4: OCR View -->
-    <section id="ocrScreen" class="screen">
-      <header class="topbar">
-        <button id="btnBackFromOcr" class="btn-back" aria-label="Back to Preview">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="19" y1="12" x2="5" y2="12"/>
-            <polyline points="12 19 5 12 12 5"/>
-          </svg>
-        </button>
-        <div class="title">Text Recognition</div>
-        <div id="ocrStatus" class="status"></div>
-      </header>
-
-      <div class="ocr-content">
-        <textarea id="ocrText" placeholder="Recognized text will appear here…" spellcheck="false"></textarea>
-      </div>
-
-      <!-- Floating action buttons -->
-      <div class="floating-actions">
-        <button id="btnCopyOcr" class="btn-secondary" aria-label="Copy Text">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-          </svg>
-          Copy
-        </button>
-        <button id="btnShareOcr" class="btn-primary" aria-label="Share Text">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="18" cy="5" r="3"/>
-            <circle cx="6" cy="12" r="3"/>
-            <circle cx="18" cy="19" r="3"/>
-            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
-            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
-          </svg>
-          Share
-        </button>
-      </div>
-    </section>
-
-    <!-- Settings Modal (overlay for Capture screen) -->
-    <div id="settingsModal" class="modal" hidden>
-      <div class="modal-content">
-        <div class="modal-header">
-          <h2>Settings</h2>
-          <button id="btnCloseSettings" class="btn-close" aria-label="Close">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/>
-              <line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
-        <div class="modal-body">
-          <div class="setting-group">
-            <label>
-              <input id="optAuto" type="checkbox" />
-              <span>Auto-capture when stable</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optFocus" type="checkbox" checked />
-              <span>Continuous auto-focus</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optEnhance" type="checkbox" />
-              <span>Auto-enhance images</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optShadow" type="checkbox" />
-              <span>Remove shadows</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optHiRes" type="checkbox" checked />
-              <span>High resolution output</span>
-            </label>
-          </div>
-          <div class="setting-group">
-            <label>
-              <input id="optSR" type="checkbox" />
-              <span>Super-resolution (2x)</span>
-            </label>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-<script>
-  window.Module = {
-    locateFile: (p) => p, // CDN serves both js & wasm from same path
-    onRuntimeInitialized(){ window.__cvReady = true; }
-  };
-</script>
-<script src="https://docs.opencv.org/4.x/opencv.js"></script>
-
-  <!-- Tesseract.js -->
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-
-  <!-- Optional: TensorFlow.js if you want ESRGAN super-resolution -->
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.14.0/dist/tf.min.js"></script>
-  <script>
-    // Set your ESRGAN model path (leave empty string to disable SR automatically)
-    // Put your TFJS model in ./models/esrgan2x/model.json or update the path below.
-    window.ESRGAN_MODEL_URL = "./models/esrgan2x/model.json";
-  </script>
-
-  <!-- ====== App (ES modules) ====== -->
-  <script type="module" src="js/utils.js"></script>
-  <script type="module" src="js/detector.js"></script>
-  <script type="module" src="js/main.js"></script>
 </body>
 </html>
